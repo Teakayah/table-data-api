@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run pytest suite
+        run: pytest tests/ -v --junitxml=junit.xml
+
+      - name: Verify OpenAPI v1 backwards compatibility
+        run: python scripts/check_openapi_compat.py
+
+      - name: Run Bandit SAST scan
+        run: bandit -r src -ll -q
+
+      - name: Run pip-audit vulnerability scan (blocking)
+        run: pip-audit -r requirements.txt
+
+      - name: Validate Helm and K8s YAML manifests
+        run: |
+          python -c "
+          import pathlib, yaml, json, jsonschema
+          for path in list(pathlib.Path('k8s').glob('*.yaml')) + [pathlib.Path('charts/table-data-api/Chart.yaml'), pathlib.Path('charts/table-data-api/values.yaml')]:
+              list(yaml.safe_load_all(path.read_text()))
+          schema = json.loads(pathlib.Path('charts/table-data-api/values.schema.json').read_text())
+          values = yaml.safe_load(pathlib.Path('charts/table-data-api/values.yaml').read_text())
+          jsonschema.validate(values, schema)
+          print('Manifest and schema validation passed.')
+          "
+
+      - name: Publish test summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-results
+          path: junit.xml

@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: table-data-api-worker
+  namespace: table-data-api
+  labels:
+    app: table-data-api
+    component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: table-data-api
+      component: worker
+  template:
+    metadata:
+      labels:
+        app: table-data-api
+        component: worker
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/contoso/table-data-api:1.0.0
+          command: ["python", "-m", "src.worker", "--poll-interval", "1.0"]
+          envFrom:
+            - configMapRef:
+                name: table-data-api-config
+          env:
+            - name: TENANT_ID
+              value: "REPLACE_WITH_TENANT_ID"
+            - name: CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: table-data-api-secrets
+                  key: client-id
+            - name: CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: table-data-api-secrets
+                  key: client-secret
+            - name: CURSOR_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: table-data-api-secrets
+                  key: cursor-signing-secret
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: table-data-api-secrets
+                  key: database-url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: shared-data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: shared-data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

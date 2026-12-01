@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environments & Secrets
+.env
+.env.*
+!.env.example
+.venv*/
+
+# Local state & exports
+data/
+*.db
+*.db-wal
+*.db-shm
+exports/

@@ -1,0 +1,14 @@
+{{- if .Values.worker.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "table-data-api.fullname" . }}-worker
+  labels:
+    {{- include "table-data-api.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.worker.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "table-data-api.name" . }}
+      app.kubernetes.io/component: worker
+{{- end }}

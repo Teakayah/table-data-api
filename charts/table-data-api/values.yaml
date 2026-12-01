@@ -1,0 +1,87 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/contoso/table-data-api
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+environment: production
+warehouseBackend: databricks
+requireMfaAmr: true
+databricksResourceId: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+exportArtifactTtlSeconds: 900
+exportJobTimeoutSeconds: 120
+cursorTtlSeconds: 600
+warehouseMaxConcurrency: 16
+perCallerMaxConcurrency: 4
+queryTimeoutSeconds: 30
+
+entra:
+  tenantId: ""
+  apiAudience: "api://table-data-api"
+  pkceClientId: ""
+
+databricks:
+  host: ""
+  warehouseId: ""
+
+database:
+  stateDbPath: /app/data/table_data_api.db
+  databaseUrlSecretKey: database-url
+
+existingSecret: table-data-api-secrets
+
+api:
+  replicaCount: 2
+  port: 8000
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+worker:
+  replicaCount: 2
+  pollIntervalSeconds: 1.0
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 75
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+service:
+  type: ClusterIP
+  port: 8000
+
+networkPolicy:
+  enabled: true
+  allowedIngressCidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+
+persistence:
+  enabled: true
+  storageClass: ""
+  accessMode: ReadWriteMany
+  size: 5Gi

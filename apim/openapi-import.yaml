@@ -1,0 +1,31 @@
+apiVersion: apim.azure.com/v1
+kind: ApiManagementImport
+metadata:
+  name: table-data-api-v1
+  displayName: Table Data API (v1)
+  path: table-data
+  protocols:
+    - https
+  subscriptionRequired: true
+  apiVersion: v1
+  apiVersionSetId: table-data-api
+spec:
+  format: openapi+json
+  sourceSpecPath: ../openapi/v1.json
+  policyXmlPath: ./policy-table-data-api.xml
+  oauth2Server:
+    displayName: EntraID-TableDataAPI
+    authorizationEndpointUrl: https://login.microsoftonline.com/{{entra-tenant-id}}/oauth2/v2.0/authorize
+    tokenEndpointUrl: https://login.microsoftonline.com/{{entra-tenant-id}}/oauth2/v2.0/token
+    grantTypes:
+      - authorizationCode
+    defaultScope: "{{table-data-api-audience}}/TableData.Read"
+  products:
+    - id: governed-data-consumers
+      displayName: Governed Data Consumers
+      approvalRequired: true
+      subscriptionsLimit: 5
+    - id: managed-workloads
+      displayName: Managed Data Workloads
+      approvalRequired: true
+      subscriptionsLimit: 10

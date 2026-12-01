@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: table-data-api
+  namespace: table-data-api
+spec:
+  type: ClusterIP
+  selector:
+    app: table-data-api
+    component: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: table-data-api-netpol
+  namespace: table-data-api
+spec:
+  podSelector:
+    matchLabels:
+      app: table-data-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+        - ipBlock:
+            cidr: 172.16.0.0/12
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 5432
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: table-data-api-pdb
+  namespace: table-data-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: table-data-api
+      component: api

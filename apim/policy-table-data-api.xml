@@ -1,0 +1,56 @@
+<policies>
+  <inbound>
+    <base />
+    <!-- Correlation ID propagation -->
+    <choose>
+      <when condition="@(!context.Request.Headers.ContainsKey("X-Correlation-ID"))">
+        <set-header name="X-Correlation-ID" exists-action="override">
+          <value>@(Guid.NewGuid().ToString())</value>
+        </set-header>
+      </when>
+    </choose>
+
+    <!-- Entra ID JWT validation (RS256, strict issuer & audience) -->
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized. Valid Microsoft Entra ID access token required." require-expiration-time="true" require-signed-tokens="true">
+      <openid-config url="https://login.microsoftonline.com/{{entra-tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+        <audience>{{table-data-api-audience}}</audience>
+      </audiences>
+      <issuers>
+        <issuer>https://login.microsoftonline.com/{{entra-tenant-id}}/v2.0</issuer>
+        <issuer>https://sts.windows.net/{{entra-tenant-id}}/</issuer>
+      </issuers>
+      <required-claims>
+        <claim name="tid" match="all">
+          <value>{{entra-tenant-id}}</value>
+        </claim>
+      </required-claims>
+    </validate-jwt>
+
+    <!-- Per-subscription / caller rate limit & burst protection -->
+    <rate-limit-by-key calls="120" renewal-period="60" counter-key="@(context.Request.Headers.GetValueOrDefault("Authorization","anonymous").AsJwt()?.Claims.GetValueOrDefault("oid", context.Subscription?.Id ?? context.Request.IpAddress))" increment-condition="@(context.Response.StatusCode != 401)" />
+    <quota-by-key calls="25000" renewal-period="86400" counter-key="@(context.Subscription?.Id ?? "default")" />
+
+    <!-- Strip APIM subscription header before forwarding to backend -->
+    <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+    <set-backend-service base-url="{{table-data-api-backend-url}}" />
+  </inbound>
+
+  <backend>
+    <base />
+  </backend>
+
+  <outbound>
+    <base />
+    <set-header name="X-Content-Type-Options" exists-action="override">
+      <value>nosniff</value>
+    </set-header>
+    <set-header name="Cache-Control" exists-action="override">
+      <value>no-store</value>
+    </set-header>
+  </outbound>
+
+  <on-error>
+    <base />
+  </on-error>
+</policies>

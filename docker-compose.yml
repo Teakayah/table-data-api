@@ -1,0 +1,40 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      WAREHOUSE_BACKEND: synthetic
+      STATE_DB_PATH: /app/data/table_data_api.db
+      EXPORT_DIR: /app/data/exports
+      EXPORT_ARTIFACT_TTL_SECONDS: "900"
+      CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
+    volumes:
+      - shared-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build: .
+    command: ["python", "-m", "src.worker", "--poll-interval", "1.0"]
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      WAREHOUSE_BACKEND: synthetic
+      STATE_DB_PATH: /app/data/table_data_api.db
+      EXPORT_DIR: /app/data/exports
+      EXPORT_ARTIFACT_TTL_SECONDS: "900"
+      CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
+    volumes:
+      - shared-data:/app/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  shared-data:

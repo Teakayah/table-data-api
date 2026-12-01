@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: table-data-api-config
+  namespace: table-data-api
+data:
+  ENVIRONMENT: production
+  ENABLE_MOCK_AUTH: "false"
+  SERVICE_VERSION: "1.0.0"
+  WAREHOUSE_BACKEND: databricks
+  REQUIRE_MFA_AMR: "true"
+  DATABRICKS_RESOURCE_ID: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+  API_AUDIENCE: "api://table-data-api"
+  STATE_DB_PATH: "/app/data/table_data_api.db"
+  EXPORT_DIR: "/app/data/exports"
+  EXPORT_ARTIFACT_TTL_SECONDS: "900"
+  EXPORT_JOB_TIMEOUT_SECONDS: "120"
+  CURSOR_TTL_SECONDS: "600"
+  WAREHOUSE_MAX_CONCURRENCY: "16"
+  PER_CALLER_MAX_CONCURRENCY: "4"
+  QUERY_TIMEOUT_SECONDS: "30"
