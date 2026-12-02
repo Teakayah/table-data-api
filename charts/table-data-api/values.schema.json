@@ -23,8 +23,14 @@
           "required": ["enableMockAuth"],
           "properties": {
             "enableMockAuth": { "type": "boolean" },
-            "tenantId": { "type": "string" },
-            "clientId": { "type": "string" },
+            "tenantId": {
+              "type": "string",
+              "not": { "pattern": "^0+(-0+)+$" }
+            },
+            "clientId": {
+              "type": "string",
+              "not": { "pattern": "^0+(-0+)+$" }
+            },
             "apiAudience": { "type": "string" }
           }
         },
@@ -141,6 +147,25 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "environment": { "const": "production" }
+            },
+            "required": ["environment"]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "type": "object",
+                "required": ["REQUIRE_MFA_AMR"],
+                "properties": {
+                  "REQUIRE_MFA_AMR": { "const": "true" }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -161,6 +186,20 @@
           }
         }
       }
+    },
+    "exportsPersistence": {
+      "type": "object",
+      "required": ["enabled", "accessMode", "mountPath"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "accessMode": { "type": "string", "const": "ReadWriteMany" },
+        "size": { "type": "string", "minLength": 1 },
+        "mountPath": { "type": "string", "minLength": 1 }
+      }
+    },
+    "syncWorkerPollIntervalSeconds": {
+      "type": "number",
+      "minimum": 0.5
     }
   }
 }

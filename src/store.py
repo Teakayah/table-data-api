@@ -22,18 +22,18 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from fastapi import HTTPException, status
 from platform_core.admin import AuditEvent, IdempotencyGuard, sanitize_audit_details
 from platform_core.config import ConfigError, get_environment, get_redis_url
 from platform_core.db import ReadOnlyDuckDBManager
-from platform_core.outbox import SnapshotOutOfDate, WriteBehindStore
+from platform_core.outbox import SnapshotOutOfDate, WriteBehindStore, WriteGuardExpired
 from platform_core.redis_client import RedisClient, get_redis_client
 from platform_core.sync_worker import (
     DrainResult,
-    InMemoryWarehouseSink,
     PlatformSyncWorker,
+    RedisDemoWarehouseSink,
     SnapshotRebuildResult,
     WarehouseSink,
 )
@@ -47,10 +47,12 @@ DURABLE_TABLES: tuple[str, ...] = (
     "uc_grants",
 )
 
-EXPORT_QUEUE_KEY = "queue:export_jobs"
-EXECUTIONS_HASH_KEY = "exec:active"
-EXECUTION_LEASE_PREFIX = "exec:lease"
-EXECUTION_LOCK_KEY = "exec:lock"
+STATE_PREFIX = "table-data-api"
+OUTBOX_STREAM = f"{STATE_PREFIX}:stream:pending_sync"
+EXPORT_QUEUE_KEY = f"{STATE_PREFIX}:queue:export_jobs"
+EXECUTIONS_HASH_KEY = f"{STATE_PREFIX}:exec:active"
+EXECUTION_LEASE_PREFIX = f"{STATE_PREFIX}:exec:lease"
+EXECUTION_LOCK_KEY = f"{STATE_PREFIX}:exec:lock"
 
 
 def utc_now() -> datetime:
@@ -132,14 +134,21 @@ class StateStore:
         else:
             self.db_manager = ReadOnlyDuckDBManager()
 
-        self.outbox = WriteBehindStore(self.redis)
+        self.outbox = WriteBehindStore(
+            self.redis, stream_name=OUTBOX_STREAM, overlay_prefix=f"{STATE_PREFIX}:overlay",
+            epoch_key=f"{STATE_PREFIX}:cache_epoch",
+        )
         self.idempotency_guard = IdempotencyGuard(
             self.redis,
             key_prefix="table_data_api:idemp",
         )
-        self.warehouse_sink: WarehouseSink | None = warehouse_sink
+        self.warehouse_sink = warehouse_sink
+        if self.warehouse_sink is None and self.environment == "development":
+            self.warehouse_sink = RedisDemoWarehouseSink(
+                self.redis, key_prefix=f"{STATE_PREFIX}:demo-warehouse", tables=DURABLE_TABLES,
+            )
 
-        if seed_defaults:
+        if seed_defaults and self.environment == "development":
             self._seed_defaults(
                 warehouse_max_concurrency=default_warehouse_max_concurrency,
                 per_caller_max_concurrency=default_per_caller_max_concurrency,
@@ -212,11 +221,15 @@ class StateStore:
         max_attempts: int = 3,
     ) -> PlatformSyncWorker:
         """Create a ``PlatformSyncWorker`` bound to this store's Redis outbox and sink."""
-        resolved_sink = sink or self.warehouse_sink or InMemoryWarehouseSink()
+        resolved_sink = sink or self.warehouse_sink
+        if resolved_sink is None:
+            raise ConfigError("A durable warehouse sink is required for the sync worker.")
         return PlatformSyncWorker(
             redis_client=self.redis,
             sink=resolved_sink,
             outbox=self.outbox,
+            stream_name=self.outbox.stream_name,
+            dlq_stream=f"{self.outbox.stream_name}:dlq",
             consumer_name=consumer_name,
             max_attempts=max_attempts,
         )
@@ -227,6 +240,7 @@ class StateStore:
         sink: WarehouseSink | None = None,
         snapshot_path: str | Path | None = None,
         watermark_iso: str | None = None,
+        rebuild: bool = True,
     ) -> tuple[DrainResult, SnapshotRebuildResult | None]:
         """Drain ``stream:pending_sync`` to the warehouse sink and rebuild the RO DuckDB snapshot."""
         worker = self.build_sync_worker(sink=sink)
@@ -255,7 +269,7 @@ class StateStore:
         )
         target_snapshot = Path(snapshot_path) if snapshot_path else self.snapshot_path
         rebuild_summary: SnapshotRebuildResult | None = None
-        if target_snapshot is not None:
+        if target_snapshot is not None and (rebuild or total_acked):
             self.snapshot_path = target_snapshot
             rebuild_summary = worker.rebuild_ro_snapshot(
                 target_snapshot,
@@ -489,6 +503,10 @@ class StateStore:
     def ping(self) -> bool:
         if not self.redis.ping():
             return False
+        if self.environment != "development" and self.db_manager.snapshot_path is None:
+            if self.snapshot_path is None or not self.snapshot_path.is_file():
+                return False
+            self.db_manager.swap_snapshot(self.snapshot_path)
         if self.db_manager.snapshot_path is not None:
             self.db_manager.query("SELECT 1")
         return True
@@ -746,19 +764,17 @@ class StateStore:
         )
         return self._row_to_quota(row)
 
-    def _acquire_redis_lock(self, ttl_seconds: int = 5) -> str:
+    def _acquire_redis_lock(self, key: str, ttl_seconds: int = 10) -> str | None:
         token = uuid.uuid4().hex
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            if self.redis.set(EXECUTION_LOCK_KEY, token, ex=ttl_seconds, nx=True):
+            if self.redis.set(key, token, ex=ttl_seconds, nx=True):
                 return token
             time.sleep(0.005)
-        # Fallback best-effort if lock owner crashed
-        return token
+        return None
 
-    def _release_redis_lock(self, token: str) -> None:
-        if self.redis.get(EXECUTION_LOCK_KEY) == token:
-            self.redis.delete(EXECUTION_LOCK_KEY)
+    def _release_redis_lock(self, key: str, token: str) -> None:
+        self.redis.execute_if_value(key, token, lambda pipe: pipe.delete(key))
 
     def _prune_and_load_active_executions(self) -> dict[str, dict[str, Any]]:
         now = utc_iso()
@@ -790,7 +806,9 @@ class StateStore:
         ttl = max(1, int(lease_seconds))
 
         with self._lock:
-            lock_token = self._acquire_redis_lock()
+            lock_token = self._acquire_redis_lock(EXECUTION_LOCK_KEY)
+            if not lock_token:
+                return False, None, "warehouse_busy"
             try:
                 active = self._prune_and_load_active_executions()
                 quotas = self.get_quotas(caller_oid)
@@ -819,13 +837,14 @@ class StateStore:
                     "expires_at": expires,
                 }
                 meta_json = json.dumps(meta)
-                with self.redis.pipeline(transaction=True) as pipe:
+                def queue(pipe):
                     pipe.set(f"{EXECUTION_LEASE_PREFIX}:{exec_id}", meta_json, ex=ttl)
                     pipe.hset(EXECUTIONS_HASH_KEY, exec_id, meta_json)
-                    pipe.execute()
+                if self.redis.execute_if_value(EXECUTION_LOCK_KEY, lock_token, queue) is None:
+                    return False, None, "warehouse_busy"
                 return True, exec_id, None
             finally:
-                self._release_redis_lock(lock_token)
+                self._release_redis_lock(EXECUTION_LOCK_KEY, lock_token)
 
     def release_execution_slot(self, execution_id: str | None) -> None:
         if not execution_id:
@@ -862,10 +881,11 @@ class StateStore:
         if limit <= 0:
             return True, 0
         bucket = int(time.time()) // max(1, window_seconds)
-        key = f"ratelimit:{scope}:{caller_oid}:{bucket}"
-        count = self.redis.incr(key)
-        if count == 1:
-            self.redis.expire(key, window_seconds + 5)
+        key = f"{STATE_PREFIX}:ratelimit:{scope}:{caller_oid}:{bucket}"
+        with self.redis.pipeline() as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window_seconds + 5)
+            count, _ = pipe.execute()
         return count <= limit, max(0, limit - count)
 
     # ------------------------------------------------------------------
@@ -964,9 +984,8 @@ class StateStore:
             updated_at=now,
             actor=job["caller_email"],
             correlation_id=job["correlation_id"],
+            enqueue=EXPORT_QUEUE_KEY if row["status"] == "queued" else None,
         )
-        if row["status"] == "queued":
-            self.redis.rpush(EXPORT_QUEUE_KEY, job_id)
         return self._row_to_export_job(row)
 
     def get_export_job(self, job_id: str) -> dict[str, Any] | None:
@@ -993,34 +1012,27 @@ class StateStore:
         return sum(1 for j in jobs if j["status"] in {"queued", "running"})
 
     def claim_next_export_job(self, worker_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            while True:
-                popped = self.redis.lpop(EXPORT_QUEUE_KEY)
-                if popped is None:
-                    break
-                job_id = popped[0] if isinstance(popped, list) else popped
-                job = self.get_export_job(job_id)
-                if job and job["status"] == "queued":
-                    return self.update_export_job(
-                        job_id,
-                        status="running",
-                        started_at=utc_iso(),
-                        worker_id=worker_id,
-                    )
-
-            # Fallback if a queued job exists without a queue entry
-            queued = self.list_export_jobs(status="queued", limit=50)
-            if not queued:
-                return None
-            queued.sort(key=lambda j: j["created_at"])
+        def claim(job_id: str) -> dict[str, Any] | None:
             return self.update_export_job(
-                queued[0]["job_id"],
-                status="running",
-                started_at=utc_iso(),
-                worker_id=worker_id,
+                job_id, expected_statuses={"queued"}, status="running",
+                started_at=utc_iso(), worker_id=worker_id,
             )
 
-    def update_export_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        while job_id := self.redis.lpop(EXPORT_QUEUE_KEY):
+            if job := claim(str(job_id)):
+                return job
+
+        # Recover queued jobs after a process stops between LPOP and a claim.
+        queued = self.list_export_jobs(status="queued", limit=50)
+        for job in reversed(queued):
+            if claimed := claim(job["job_id"]):
+                return claimed
+        return None
+
+    def update_export_job(
+        self, job_id: str, *, expected_statuses: set[str] | None = None,
+        expected_worker: str | None = None, **fields: Any,
+    ) -> dict[str, Any] | None:
         allowed_cols = {
             "status",
             "row_count",
@@ -1034,36 +1046,41 @@ class StateStore:
             "worker_id",
         }
         updates = {k: v for k, v in fields.items() if k in allowed_cols}
-        existing = self.get_export_job(job_id)
-        if not existing:
-            return None
-        if not updates:
-            return existing
-        merged = {**existing, **updates}
-        row = self._export_job_to_row(merged)
-        self.outbox.write_upsert(
-            "export_jobs",
-            "job_id",
-            row,
-            updated_at=utc_iso(),
-            actor=existing["caller_email"],
-            correlation_id=existing["correlation_id"],
-        )
-        return self._row_to_export_job(row)
+        key = f"{STATE_PREFIX}:export-lock:{job_id}"
+        token = self._acquire_redis_lock(key)
+        if not token:
+            raise HTTPException(status_code=503, detail="Export state is busy. Retry shortly.")
+        try:
+            existing = self.get_export_job(job_id)
+            if not existing:
+                return None
+            if expected_statuses is not None and existing["status"] not in expected_statuses:
+                return None
+            if expected_worker is not None and existing["worker_id"] != expected_worker:
+                return None
+            if not updates:
+                return existing
+            row = self._export_job_to_row({**existing, **updates})
+            self.outbox.write_upsert(
+                "export_jobs", "job_id", row, updated_at=utc_iso(),
+                actor=existing["caller_email"], correlation_id=existing["correlation_id"],
+                guard=(key, token),
+            )
+            return self._row_to_export_job(row)
+        except WriteGuardExpired:
+            raise HTTPException(status_code=503, detail="Export state is busy. Retry shortly.") from None
+        finally:
+            self._release_redis_lock(key, token)
 
     def cancel_export_job(self, job_id: str, reason: str = "Cancelled by request") -> dict[str, Any] | None:
-        existing = self.get_export_job(job_id)
-        if not existing:
-            return None
-        if existing["status"] not in {"queued", "running"}:
-            return existing
         return self.update_export_job(
             job_id,
+            expected_statuses={"queued", "running"},
             status="cancelled",
             error_code="cancelled",
             error_message=reason,
             completed_at=utc_iso(),
-        )
+        ) or self.get_export_job(job_id)
 
     def recover_timed_out_exports(self, timeout_seconds: int) -> list[str]:
         cutoff = utc_iso(utc_now() - timedelta(seconds=timeout_seconds))
@@ -1073,40 +1090,92 @@ class StateStore:
         for job in running:
             started_at = job.get("started_at")
             if started_at and started_at <= cutoff:
-                timed_out_ids.append(job["job_id"])
-                self.update_export_job(
+                updated = self.update_export_job(
                     job["job_id"],
+                    expected_statuses={"running"},
+                    expected_worker=job["worker_id"],
                     status="failed",
                     error_code="timeout",
                     error_message="Export job exceeded execution timeout",
                     completed_at=now,
                 )
+                if updated:
+                    timed_out_ids.append(job["job_id"])
         return timed_out_ids
 
-    def cleanup_expired_exports(self) -> list[dict[str, Any]]:
+    def cleanup_expired_exports(self, *, export_dir: str | Path | None = None) -> list[dict[str, Any]]:
         now = utc_iso()
         completed = self.list_export_jobs(status="completed", limit=500)
         expired: list[dict[str, Any]] = []
+        base_dir = Path(export_dir).resolve() if export_dir else None
         for job in completed:
             expires_at = job.get("expires_at")
             if expires_at and expires_at <= now:
                 artifact_path = job.get("artifact_path")
-                if artifact_path and os.path.exists(artifact_path):
-                    try:
-                        os.remove(artifact_path)
-                    except OSError:
-                        pass
+                if artifact_path:
+                    candidate = Path(artifact_path).resolve()
+                    if (base_dir is None or candidate.is_relative_to(base_dir)) and candidate.exists():
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
                 updated = self.update_export_job(
                     job["job_id"],
+                    expected_statuses={"completed"},
                     status="expired",
                     artifact_path=None,
                 )
-                expired.append(updated or job)
+                if updated:
+                    expired.append(updated)
         return expired
 
     # ------------------------------------------------------------------
     # Idempotency (delegated to platform_core.admin.IdempotencyGuard)
     # ------------------------------------------------------------------
+    async def execute_idempotent_async(
+        self,
+        operation: Callable[[], Awaitable[tuple[int, Any]]],
+        *,
+        actor_oid: str,
+        action: str,
+        idempotency_key: str | None,
+        payload: Any,
+    ) -> tuple[int, Any, bool]:
+        """Atomically reserve an idempotency key via Redis SET NX + CAS for async mutations."""
+        if not idempotency_key:
+            code, body = await operation()
+            return code, body, False
+
+        guard = self.idempotency_guard
+        key = guard._redis_key(actor_oid, action, idempotency_key)
+        payload_hash = guard.compute_payload_hash(payload)
+        reservation = json.dumps({"payload_hash": payload_hash, "pending": uuid.uuid4().hex})
+        if not guard.redis.set(key, reservation, nx=True, ex=guard.ttl_seconds):
+            cached = guard.check(
+                actor=actor_oid,
+                action=action,
+                idempotency_key=idempotency_key,
+                payload=payload,
+            )
+            if cached is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency reservation changed. Retry the request.",
+                )
+            return int(cached["status_code"]), cached["body"], True
+
+        code, body = await operation()
+        completed = json.dumps(
+            {"payload_hash": payload_hash, "status_code": int(code), "body": body},
+            default=str,
+        )
+        if not guard.redis.compare_and_set(key, reservation, completed, ttl_seconds=guard.ttl_seconds):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency reservation expired before the response was saved.",
+            )
+        return int(code), body, False
+
     def get_idempotency_record(
         self,
         idempotency_key: str,

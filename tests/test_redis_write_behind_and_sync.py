@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from platform_core.config import ConfigError
 from platform_core.db import ReadOnlyDuckDBManager
 from platform_core.redis_client import InMemoryRedisClient
-from platform_core.sync_worker import InMemoryWarehouseSink, PlatformSyncWorker
+from platform_core.sync_worker import InMemoryWarehouseSink
 
 from src.auth import CallerIdentity
 from src.config import Settings
@@ -139,7 +139,7 @@ def test_durable_write_behind_drain_and_ro_duckdb_rehydration(tmp_path: Path) ->
     store.set_uc_grant("finance_analysts", "prod_catalog.sales.orders", row_filter={"region": ["NA"]})
 
     assert store.outbox.get_cache_epoch() > 0
-    assert redis.xlen("stream:pending_sync") > 0
+    assert redis.xlen(store.outbox.stream_name) > 0
 
     # Drain stream:pending_sync -> WarehouseSink -> rebuild RO DuckDB snapshot
     worker = ExportWorker(

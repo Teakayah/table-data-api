@@ -4,5 +4,7 @@
 !src/**
 !openapi/
 !openapi/**
+!scripts/
+!scripts/migrate_sqlite.py
 **/__pycache__/
 **/*.pyc

@@ -25,16 +25,18 @@ permissions:
 
 jobs:
   release:
-    uses: data-platform-common/.github/workflows/reusable-helm-cd.yml@main
+    uses: Teakayah/data-platform-common/.github/workflows/reusable-helm-cd.yml@feat/common-platform
     with:
       chart-path: charts/table-data-api
-      values-file: values.yaml
+      values-file: ${{ vars.TABLE_DATA_API_HELM_VALUES || 'values.yaml' }}
       values-prefix: platform-app.
       dockerfile: Dockerfile
       context: .
-      image-repository: ghcr.io/contoso/table-data-api
+      image-repository: ${{ vars.TABLE_DATA_API_IMAGE || 'ghcr.io/teakayah/table-data-api' }}
       release-name: table-data-api
       namespace: table-data-api
-      environment: ${{ github.event.inputs.environment || 'staging' }}
-      deploy: ${{ github.event.inputs.deploy || false }}
+      environment: ${{ inputs.environment || 'staging' }}
+      deploy: ${{ inputs.deploy || false }}
+      platform-common-repository: Teakayah/data-platform-common
+      platform-common-ref: feat/common-platform
     secrets: inherit

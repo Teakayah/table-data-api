@@ -866,32 +866,24 @@ async def admin_cancel_export(
     action = f"POST:/api/v1/admin/exports/{job_id}/cancel"
     payload = {"job_id": job_id}
 
-    if idempotency_key:
-        cached = store.idempotency_guard.check(
-            actor=caller.oid,
-            action=action,
-            idempotency_key=idempotency_key,
-            payload=payload,
+    async def _op() -> tuple[int, dict[str, Any]]:
+        res = await export_service.cancel_job(
+            caller,
+            job_id,
+            correlation_id=cid,
+            admin_override=True,
         )
-        if cached is not None:
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return cached["body"]
+        return status.HTTP_200_OK, res
 
-    result = await export_service.cancel_job(
-        caller,
-        job_id,
-        correlation_id=cid,
-        admin_override=True,
+    _code, result, replayed = await store.execute_idempotent_async(
+        _op,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
     )
-    if idempotency_key:
-        store.idempotency_guard.record(
-            actor=caller.oid,
-            action=action,
-            idempotency_key=idempotency_key,
-            payload=payload,
-            status_code=status.HTTP_200_OK,
-            body=result,
-        )
+    if replayed:
+        response.headers["X-Idempotency-Replayed"] = "true"
     return result
 
 
@@ -904,24 +896,49 @@ async def admin_upsert_grant(
     request: Request,
     response: Response,
     caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     cid = _correlation_id(request, response)
     _enforce_target_environment(request, required=True)
-    grant = request.app.state.store.set_uc_grant(
-        principal=body.principal,
-        dataset_id=body.dataset_id,
-        privilege=body.privilege,
-        row_filter=body.row_filter,
-        masked_columns=body.masked_columns,
-        status=body.status,
+    settings = request.app.state.settings
+    if settings.warehouse_backend != "synthetic" or settings.environment != "development":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Synthetic UC grant management is only permitted in development with synthetic backend",
+        )
+
+    store = request.app.state.store
+    governance = request.app.state.governance
+    action = f"PUT:/api/v1/admin/grants:{body.principal}:{body.dataset_id}"
+    payload = body.model_dump(mode="json")
+
+    async def _op() -> tuple[int, dict[str, Any]]:
+        grant = store.set_uc_grant(
+            principal=body.principal,
+            dataset_id=body.dataset_id,
+            privilege=body.privilege,
+            row_filter=body.row_filter,
+            masked_columns=body.masked_columns,
+            status=body.status,
+        )
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.grant.upsert",
+            resource=f"{body.principal}:{body.dataset_id}",
+            table_full_name=body.dataset_id,
+            outcome="success",
+            details={"status": body.status},
+        )
+        return status.HTTP_200_OK, grant
+
+    _code, grant, replayed = await store.execute_idempotent_async(
+        _op,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
     )
-    request.app.state.governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.grant.upsert",
-        resource=f"{body.principal}:{body.dataset_id}",
-        table_full_name=body.dataset_id,
-        outcome="success",
-        details={"status": body.status},
-    )
+    if replayed:
+        response.headers["X-Idempotency-Replayed"] = "true"
     return grant

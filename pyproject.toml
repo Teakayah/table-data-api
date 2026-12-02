@@ -12,7 +12,8 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "pydantic>=2.7.0",
-    "platform-core==0.1.0",
+    "platform-core[databricks]==0.1.0",
+    "databricks-sdk>=0.116.0,<1",
     "redis>=5.0.0",
     "PyJWT[crypto]>=2.8.0",
     "msal>=1.28.0",
@@ -38,3 +39,13 @@ pythonpath = ["."]
 [tool.bandit]
 exclude_dirs = ["tests", ".venv311"]
 skips = []
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/check_openapi_compat.py" = ["E402"]
+"scripts/export_openapi.py" = ["E402"]

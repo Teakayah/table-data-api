@@ -8,8 +8,8 @@ Governed, identity-scoped REST API for querying Unity Catalog tables and running
   - Human delegated callers use `TableData.Read` and Entra On-Behalf-Of so Databricks Unity Catalog applies the caller's grants, row filters, and column masks. Token validation uses `platform_core.auth.EntraJWTValidator` (`PyJWT[crypto]` + `asyncio.Lock` `kid`-miss refresh). A configured Conditional Access authentication context prompts OAuth clients for a new token.
   - Managed workloads (`TableData.Workload.Read`) must also exist in the `workload_registrations` registry mapping `entra_app_id` -> least-privilege UC principal and allowed datasets, with per-workload Databricks federation (`DATABRICKS_WORKLOAD_CLIENT_IDS`).
 - **Redis Write-Behind + RO DuckDB + Warehouse Outbox (`src/store.py`, `platform_core`)**:
-  - Durable governance tables (`dataset_policies`, `workload_registrations`, `quota_configs`, `export_jobs`, `audit_events`, `uc_grants`) write atomically to Redis overlay + `stream:pending_sync` + `cache_epoch` via `WriteBehindStore`, and read by merging `ReadOnlyDuckDBManager` snapshots with the Redis overlay.
-  - `PlatformSyncWorker` drains `stream:pending_sync` to the warehouse (`InMemoryWarehouseSink` / `DatabricksSQLWarehouseSink`) and rebuilds generation-tracked RO DuckDB snapshots.
+  - Durable governance tables (`dataset_policies`, `workload_registrations`, `quota_configs`, `export_jobs`, `audit_events`, `uc_grants`) write atomically to the Redis overlay and the `table-data-api:stream:pending_sync` outbox. Reads merge the latest overlay with a generation-tagged DuckDB snapshot.
+  - A singleton `PlatformSyncWorker` drains the service's stream and publishes snapshots. The demo stores its synthetic warehouse in AOF-backed Redis. Staging and production use a dedicated Databricks SQL service principal.
   - Ephemeral Redis-only state stores `active_executions` concurrency leases, fixed-window rate limits, `IdempotencyGuard` records, and the `queue:export_jobs` list (`rpush`/`lpop`).
 - **SQL-Injection-Free Query API**:
   - `POST /api/v1/tables/{catalog}/{schema}/{table}/query` accepts validated column projections and a typed structured filter AST (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `contains`), strictly parameterized with zero raw SQL interpolation.
@@ -26,17 +26,18 @@ Governed, identity-scoped REST API for querying Unity Catalog tables and running
 With `data-platform-common` checked out beside this repository, install from the shared source alongside the API requirements.
 
 ```bash
-python -m pip install -r requirements-dev.txt ../data-platform-common/packages/platform-core
+python -m pip install -c ../data-platform-common/constraints/platform-constraints.txt \
+  -r requirements-dev.txt '../data-platform-common/packages/platform-core[databricks]'
 export ENVIRONMENT=development
 export ENABLE_MOCK_AUTH=true
 uvicorn src.main:app --reload --port 8000
 ```
 
-Run the standalone export worker (or `--sync-once` warehouse drain) in a second terminal:
+Set `REDIS_URL` to the same local Redis instance in each terminal when running separate API and worker processes. Use one terminal for the export worker and one for the snapshot worker:
 
 ```bash
 python -m src.worker --poll-interval 1.0
-python -m src.worker --sync-once
+python -m src.worker --sync-forever
 ```
 
 ## Verification
@@ -45,6 +46,8 @@ python -m src.worker --sync-once
 pytest tests/ -q
 python scripts/check_openapi_compat.py
 ```
+
+Install Helm and `redis-server` to include the chart and real-Redis tests. Set `REDIS_SERVER_BIN` if Redis is outside `PATH`. See the [deployment guide](DEPLOYMENT.md) for the one-command demo, production privileges, and SQLite cutover.
 
 ## Documentation Index
 

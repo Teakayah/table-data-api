@@ -2,8 +2,6 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -18,7 +16,7 @@ services:
       additional_contexts:
         platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
@@ -30,7 +28,7 @@ services:
       CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
     volumes:
       - shared-data:/app/data
-      - snapshot-data:/var/data/snapshots
+      - snapshot-data:/var/data/snapshots:ro
     depends_on:
       redis:
         condition: service_healthy
@@ -54,10 +52,31 @@ services:
       CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
     volumes:
       - shared-data:/app/data
-      - snapshot-data:/var/data/snapshots
+      - snapshot-data:/var/data/snapshots:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from platform_core.redis_client import get_redis_client; assert get_redis_client().ping()"]
     depends_on:
       redis:
         condition: service_healthy
+      api:
+        condition: service_healthy
+
+  sync-worker:
+    build: *table-data-build
+    command: ["python", "-m", "src.worker", "--sync-forever", "--poll-interval", "2"]
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      WAREHOUSE_BACKEND: synthetic
+      REDIS_URL: redis://redis:6379/0
+      DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
+      SEED_DEFAULT_POLICIES: "false"
+    volumes:
+      - snapshot-data:/var/data/snapshots
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; from pathlib import Path; from platform_core.redis_client import get_redis_client; assert get_redis_client().ping() and Path(os.environ['DUCKDB_SNAPSHOT_PATH']).is_file()"]
+      start_period: 15s
+    depends_on:
       api:
         condition: service_healthy
 

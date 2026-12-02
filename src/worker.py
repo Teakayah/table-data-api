@@ -17,12 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from platform_core.config import ConfigError
+from platform_core.redis_client import RedisError
 from platform_core.sync_worker import (
     DatabricksSQLWarehouseSink,
     DrainResult,
-    InMemoryWarehouseSink,
     SnapshotRebuildResult,
     WarehouseSink,
+    WarehouseUnavailable,
 )
 
 from src.auth import CallerIdentity
@@ -57,7 +59,6 @@ class ExportWorker:
         self.governance = GovernanceService(settings, store)
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
         self.sync_sink = sync_sink
-        Path(self.settings.export_dir).mkdir(parents=True, exist_ok=True)
 
     def sync_once(
         self,
@@ -65,19 +66,21 @@ class ExportWorker:
         sink: WarehouseSink | None = None,
         snapshot_path: str | Path | None = None,
         watermark_iso: str | None = None,
+        rebuild: bool = True,
     ) -> tuple[DrainResult, SnapshotRebuildResult | None]:
         """Drain ``stream:pending_sync`` to warehouse sink and rebuild the RO DuckDB snapshot."""
-        resolved_sink = sink or self.sync_sink or InMemoryWarehouseSink()
         return self.store.sync_and_rebuild_snapshot(
-            sink=resolved_sink,
+            sink=sink or self.sync_sink,
             snapshot_path=snapshot_path or self.settings.snapshot_path,
             watermark_iso=watermark_iso,
+            rebuild=rebuild,
         )
 
     async def process_job(self, job: dict[str, Any]) -> dict[str, Any]:
         if self.settings.warehouse_backend == "databricks":
             return self.store.update_export_job(
-                job["job_id"], status="failed", error_code="live_exports_disabled",
+                job["job_id"], expected_statuses={"running"}, expected_worker=self.worker_id,
+                status="failed", error_code="live_exports_disabled",
                 error_message="Live export execution is unavailable.", completed_at=utc_iso(),
             ) or job
         start_ts = time.monotonic()
@@ -166,12 +169,14 @@ class ExportWorker:
                 )
 
             artifact_path = str(Path(self.settings.export_dir) / f"{job_id}.{job['format']}")
+            Path(self.settings.export_dir).mkdir(parents=True, exist_ok=True)
             Path(artifact_path).write_bytes(payload_bytes)
 
             completed_at = utc_iso()
             expires_at = compute_artifact_expiry(self.settings.export_artifact_ttl_seconds)
             updated = self.store.update_export_job(
                 job_id,
+                expected_statuses={"running"}, expected_worker=self.worker_id,
                 status="completed",
                 row_count=len(all_rows),
                 byte_count=len(payload_bytes),
@@ -179,6 +184,9 @@ class ExportWorker:
                 completed_at=completed_at,
                 expires_at=expires_at,
             )
+            if updated is None:
+                Path(artifact_path).unlink(missing_ok=True)
+                return self.store.get_export_job(job_id) or job
             latency_ms = int((time.monotonic() - start_ts) * 1000)
             self.governance.record_audit(
                 correlation_id=job["correlation_id"],
@@ -197,6 +205,7 @@ class ExportWorker:
         except HTTPException as exc:
             updated = self.store.update_export_job(
                 job_id,
+                expected_statuses={"running"}, expected_worker=self.worker_id,
                 status="failed",
                 error_code=f"http_{exc.status_code}",
                 error_message=str(exc.detail),
@@ -213,9 +222,10 @@ class ExportWorker:
             )
             return updated or job
         except Exception as exc:
-            logger.exception("Unexpected error processing export job %s", job_id)
+            logger.warning("Export job %s failed (%s)", job_id, type(exc).__name__)
             updated = self.store.update_export_job(
                 job_id,
+                expected_statuses={"running"}, expected_worker=self.worker_id,
                 status="failed",
                 error_code="worker_error",
                 error_message=f"Export execution failed ({type(exc).__name__})",
@@ -226,7 +236,7 @@ class ExportWorker:
     async def run_once(self) -> bool:
         """Run housekeeping (timeouts & TTL cleanup) and process at most one queued job."""
         self.store.recover_timed_out_exports(self.settings.export_job_timeout_seconds)
-        self.store.cleanup_expired_exports()
+        self.store.cleanup_expired_exports(export_dir=self.settings.export_dir)
 
         job = self.store.claim_next_export_job(self.worker_id)
         if not job:
@@ -244,16 +254,45 @@ class ExportWorker:
                 except asyncio.TimeoutError:
                     continue
 
+    async def run_sync_forever(
+        self,
+        poll_interval: float = 5.0,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        stop = stop_event or asyncio.Event()
+        next_refresh = 0.0
+        while not stop.is_set():
+            try:
+                drained, snapshot = await asyncio.to_thread(self.sync_once, rebuild=time.monotonic() >= next_refresh)
+                if drained.dlq:
+                    logger.error("Warehouse sync moved %d write(s) to the dead-letter queue", drained.dlq)
+                if snapshot:
+                    next_refresh = time.monotonic() + 300
+            except (WarehouseUnavailable, RedisError, OSError) as exc:
+                next_refresh = 0.0
+                logger.warning("Warehouse sync deferred (%s)", type(exc).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+            except asyncio.TimeoutError:
+                continue
 
-def build_worker_from_env() -> ExportWorker:
+
+def build_worker_from_env(*, sync: bool = False) -> ExportWorker:
     settings = Settings.from_env()
     sync_sink: WarehouseSink | None = None
-    if settings.warehouse_sync_catalog and settings.warehouse_sync_schema:
-        sync_sink = DatabricksSQLWarehouseSink(
+    if sync and (settings.environment != "development" or settings.warehouse_backend == "databricks"):
+        if not all((settings.databricks_host, settings.databricks_warehouse_id,
+                    settings.warehouse_sync_catalog, settings.warehouse_sync_schema,
+                    settings.warehouse_sync_client_id, settings.warehouse_sync_client_secret,
+                    settings.snapshot_path)):
+            raise ConfigError("Warehouse sync requires a SQL warehouse, target schema, OAuth service principal, and snapshot path.")
+        sync_sink = DatabricksSQLWarehouseSink.from_service_principal(
             catalog=settings.warehouse_sync_catalog,
             schema=settings.warehouse_sync_schema,
-            server_hostname=settings.databricks_host.replace("https://", ""),
-            http_path=f"/sql/1.0/warehouses/{settings.databricks_warehouse_id}",
+            host=settings.databricks_host,
+            warehouse_id=settings.databricks_warehouse_id,
+            client_id=settings.warehouse_sync_client_id,
+            client_secret=settings.warehouse_sync_client_secret,
         )
     store = StateStore(
         redis_url=settings.redis_url,
@@ -279,11 +318,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Table Data API async export worker")
     parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
     parser.add_argument("--sync-once", action="store_true", help="Drain pending warehouse sync stream and exit")
+    parser.add_argument("--sync-forever", action="store_true", help="Continuously drain pending warehouse sync stream")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Idle poll interval in seconds")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    worker = build_worker_from_env()
+    worker = build_worker_from_env(sync=args.sync_once or args.sync_forever)
 
     if args.sync_once:
         worker.sync_once()
@@ -300,6 +340,10 @@ def main() -> None:
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, _handle_signal)
+
+    if args.sync_forever:
+        asyncio.run(worker.run_sync_forever(poll_interval=args.poll_interval, stop_event=stop_event))
+        return
 
     asyncio.run(worker.run_forever(poll_interval=args.poll_interval, stop_event=stop_event))
 

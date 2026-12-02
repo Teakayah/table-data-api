@@ -84,6 +84,8 @@ class Settings:
     snapshot_path: str = "./data/table_data_api_snapshot.duckdb"
     warehouse_sync_catalog: str = ""
     warehouse_sync_schema: str = ""
+    warehouse_sync_client_id: str = ""
+    warehouse_sync_client_secret: str = field(default="", repr=False)
     export_dir: str = "./data/exports"
     export_artifact_ttl_seconds: int = 900
     export_job_timeout_seconds: int = 120
@@ -226,6 +228,8 @@ class Settings:
             snapshot_path=os.getenv("DUCKDB_SNAPSHOT_PATH", "./data/table_data_api_snapshot.duckdb").strip(),
             warehouse_sync_catalog=os.getenv("WAREHOUSE_SYNC_CATALOG", "").strip(),
             warehouse_sync_schema=os.getenv("WAREHOUSE_SYNC_SCHEMA", "").strip(),
+            warehouse_sync_client_id=os.getenv("WAREHOUSE_SYNC_CLIENT_ID", "").strip(),
+            warehouse_sync_client_secret=os.getenv("WAREHOUSE_SYNC_CLIENT_SECRET", "").strip(),
             export_dir=os.getenv("EXPORT_DIR", "./data/exports").strip(),
             export_artifact_ttl_seconds=int(os.getenv("EXPORT_ARTIFACT_TTL_SECONDS", "900")),
             export_job_timeout_seconds=int(os.getenv("EXPORT_JOB_TIMEOUT_SECONDS", "120")),
@@ -235,7 +239,7 @@ class Settings:
             per_caller_max_concurrency=int(os.getenv("PER_CALLER_MAX_CONCURRENCY", "4")),
             query_timeout_seconds=int(os.getenv("QUERY_TIMEOUT_SECONDS", "30")),
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "1000")),
-            seed_default_policies=_parse_bool(os.getenv("SEED_DEFAULT_POLICIES"), default=True),
+            seed_default_policies=_parse_bool(os.getenv("SEED_DEFAULT_POLICIES"), default=env == "development"),
             allowed_origins=_parse_origins(os.getenv("ALLOWED_ORIGINS"), env),
         )
         settings.validate_startup()

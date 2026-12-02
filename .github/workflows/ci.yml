@@ -4,47 +4,22 @@ on:
   push:
     branches: [main, feat/common-platform]
   pull_request:
-    branches: [main]
+    branches: [main, feat/common-platform]
 
 permissions:
   contents: read
 
 jobs:
   python-ci:
-    uses: data-platform-common/.github/workflows/reusable-python-ci.yml@main
+    uses: Teakayah/data-platform-common/.github/workflows/reusable-python-ci.yml@feat/common-platform
     with:
       requirements-file: requirements-dev.txt
       bandit-targets: src
       locale-dir: ""
       pytest-args: "tests/ -q"
       live-redis: true
-
-  openapi-and-helm:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Verify OpenAPI v1 backwards compatibility
-        run: python scripts/check_openapi_compat.py
-
-      - name: Validate Helm wrapper schema
-        run: |
-          python -c "
-          import pathlib, yaml, json, jsonschema
-          for path in [pathlib.Path('charts/table-data-api/Chart.yaml'), pathlib.Path('charts/table-data-api/values.yaml')]:
-              list(yaml.safe_load_all(path.read_text()))
-          schema = json.loads(pathlib.Path('charts/table-data-api/values.schema.json').read_text())
-          values = yaml.safe_load(pathlib.Path('charts/table-data-api/values.yaml').read_text())
-          jsonschema.validate(values, schema)
-          print('Helm wrapper schema validation passed.')
-          "
+      check-openapi: true
+      platform-common-repository: Teakayah/data-platform-common
+      platform-common-ref: feat/common-platform
+    secrets:
+      PLATFORM_COMMON_TOKEN: ${{ secrets.PLATFORM_COMMON_TOKEN }}

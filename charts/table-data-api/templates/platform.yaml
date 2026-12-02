@@ -1,10 +1,47 @@
 {{- $app := index .Subcharts "platform-app" -}}
 {{- $api := merge (dict "component" "api" "livenessPath" "/health/live" "readinessPath" "/health/ready") $app -}}
+{{- $workerValues := merge (dict "replicas" .Values.exportWorker.replicas "hpa" .Values.exportWorker.hpa "resources" .Values.exportWorker.resources) $app.Values -}}
+{{- $worker := merge (dict "component" "worker" "command" (list "python" "-m" "src.worker" "--poll-interval" (printf "%v" .Values.exportWorker.pollIntervalSeconds)) "Values" $workerValues) $app -}}
+{{- $syncValues := deepCopy $app.Values -}}
+{{- $_ := set $syncValues.config "WAREHOUSE_SYNC_CATALOG" .Values.warehouseSync.catalog -}}
+{{- $_ := set $syncValues.config "WAREHOUSE_SYNC_SCHEMA" .Values.warehouseSync.schema -}}
+{{- if or (ne $syncValues.environment "development") (eq $syncValues.config.WAREHOUSE_BACKEND "databricks") -}}
+{{- $_ := set $syncValues.secrets "WAREHOUSE_SYNC_CLIENT_ID" (dict "name" .Values.warehouseSync.credentialsSecret "key" "client-id") -}}
+{{- $_ := set $syncValues.secrets "WAREHOUSE_SYNC_CLIENT_SECRET" (dict "name" .Values.warehouseSync.credentialsSecret "key" "client-secret") -}}
+{{- end -}}
+{{- $syncWorker := merge (dict "component" "sync-worker" "image" $app.Values.image "Values" $syncValues "command" (list "python" "-m" "src.worker" "--sync-forever" "--poll-interval" (printf "%v" .Values.syncWorkerPollIntervalSeconds))) $app -}}
+{{- $exportsName := printf "%s-exports" (include "platform-app.fullname" $app) -}}
+{{- if .Values.exportsPersistence.enabled -}}
+{{- $exportsVolume := list (dict "name" "exports-volume" "persistentVolumeClaim" (dict "claimName" $exportsName)) -}}
+{{- range $ctx := list $api $worker -}}
+{{- $_ := set $ctx "extraVolumes" $exportsVolume -}}
+{{- $_ := set $ctx "extraVolumeMounts" (list (dict "name" "exports-volume" "mountPath" $.Values.exportsPersistence.mountPath)) -}}
+{{- end -}}
+{{- end -}}
 {{ include "platform-app.serviceaccount" $app }}
 ---
 {{ include "platform-app.configmap" $app }}
 ---
 {{ include "platform-app.pvc" $app }}
+{{ if .Values.exportsPersistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $exportsName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" $app | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.exportsPersistence.accessMode }}
+  resources:
+    requests:
+      storage: {{ .Values.exportsPersistence.size }}
+  {{- with .Values.exportsPersistence.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+{{ end }}
 ---
 {{ include "platform-app.deployment" $api }}
 ---
@@ -12,17 +49,14 @@
 ---
 {{ include "platform-app.hpa" $api }}
 ---
-{{ include "platform-app.pdb" $app }}
+{{ include "platform-app.pdb" $api }}
 ---
 {{ include "platform-app.networkpolicy" $app }}
 ---
 {{ include "platform-app.ingress" $api }}
 ---
-{{- $workerValues := merge (dict "replicas" .Values.exportWorker.replicas "hpa" .Values.exportWorker.hpa "resources" .Values.exportWorker.resources) $app.Values -}}
-{{- $worker := merge (dict "component" "worker" "command" (list "python" "-m" "src.worker" "--poll-interval" (printf "%v" .Values.exportWorker.pollIntervalSeconds)) "Values" $workerValues) $app -}}
 {{ include "platform-app.deployment" $worker }}
 ---
 {{ include "platform-app.hpa" $worker }}
 ---
-{{- $syncWorker := merge (dict "component" "sync-worker" "command" (list "python" "-m" "src.worker" "--sync-once")) $app -}}
 {{ include "platform-app.deployment" $syncWorker }}

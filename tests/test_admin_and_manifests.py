@@ -202,7 +202,21 @@ def test_k8s_and_helm_manifests_validation() -> None:
     assert app_vals["redis"]["persistence"]["appendonly"] is True
     assert app_vals["syncWorker"]["replicas"] == 1
 
-    # Negative schema checks: mock auth in prod, root user, envFrom, syncWorker != 1, Redis AOF off
+    assert app_vals["auth"]["tenantId"] == ""
+    assert app_vals["auth"]["clientId"] == ""
+    assert app_vals["config"]["REQUIRE_MFA_AMR"] == "true"
+
+    # Negative schema checks: mock auth in prod, root user, envFrom, syncWorker != 1, Redis AOF off, placeholder IDs, MFA off in prod
+    bad_placeholder = copy.deepcopy(values)
+    bad_placeholder["platform-app"]["auth"]["tenantId"] = "00000000-0000-0000-0000-000000000000"
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_placeholder, schema)
+
+    bad_mfa = copy.deepcopy(values)
+    bad_mfa["platform-app"]["config"]["REQUIRE_MFA_AMR"] = "false"
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_mfa, schema)
+
     bad_mock = copy.deepcopy(values)
     bad_mock["platform-app"]["environment"] = "production"
     bad_mock["platform-app"]["auth"]["enableMockAuth"] = True
@@ -236,13 +250,17 @@ def test_k8s_and_helm_manifests_validation() -> None:
     assert '"component" "api"' in platform_tpl
     assert '"component" "worker"' in platform_tpl
     assert '"component" "sync-worker"' in platform_tpl
+    assert "--sync-forever" in platform_tpl
+    assert "--sync-once" not in platform_tpl
+    assert "exports-volume" in platform_tpl
+    assert app_vals["config"]["EXPORT_DIR"] == "/var/data/exports"
+    assert values["exportsPersistence"]["accessMode"] == "ReadWriteMany"
+    assert values["exportsPersistence"]["mountPath"] == "/var/data/exports"
 
     # Validate CI & CD workflows reference data-platform-common reusable workflows and preserve OpenAPI compat
     ci_yaml = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     assert "reusable-python-ci.yml" in ci_yaml["jobs"]["python-ci"]["uses"]
-    openapi_steps = ci_yaml["jobs"]["openapi-and-helm"]["steps"]
-    runs = "\n".join(s.get("run", "") for s in openapi_steps)
-    assert "check_openapi_compat.py" in runs
+    assert ci_yaml["jobs"]["python-ci"]["with"]["check-openapi"] is True
 
     cd_yaml = yaml.safe_load((ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8"))
     assert "reusable-helm-cd.yml" in cd_yaml["jobs"]["release"]["uses"]
@@ -266,4 +284,240 @@ def test_health_endpoints_and_security_headers(client: TestClient) -> None:
     r_tables = client.get("/api/v1/tables", headers={"Authorization": "Bearer mock-human-finance"})
     assert r_tables.status_code == 200
     assert r_tables.headers["Cache-Control"] == "no-store"
+
+
+def test_admin_put_datasets_workloads_and_cancel_idempotency(client: TestClient) -> None:
+    headers = {"Authorization": "Bearer mock-api-steward", "X-Target-Environment": "development"}
+
+    # 1. PUT /api/v1/admin/datasets (body upsert + idempotency replay + conflict)
+    ds_body = {
+        "catalog_name": "prod_catalog",
+        "schema_name": "analytics",
+        "table_name": "kpis",
+        "classification": "internal",
+        "allowed_columns": ["kpi_id", "val"],
+        "approval_status": "pending",
+    }
+    r_put_ds = client.put(
+        "/api/v1/admin/datasets",
+        headers={**headers, "Idempotency-Key": "put-ds-1"},
+        json=ds_body,
+    )
+    assert r_put_ds.status_code == 200
+    assert r_put_ds.json()["dataset_id"] == "prod_catalog.analytics.kpis"
+
+    r_put_ds_replay = client.put(
+        "/api/v1/admin/datasets",
+        headers={**headers, "Idempotency-Key": "put-ds-1"},
+        json=ds_body,
+    )
+    assert r_put_ds_replay.status_code == 200
+    assert r_put_ds_replay.headers.get("X-Idempotency-Replayed") == "true"
+
+    assert (
+        client.put(
+            "/api/v1/admin/datasets",
+            headers={**headers, "Idempotency-Key": "put-ds-1"},
+            json={**ds_body, "classification": "restricted"},
+        ).status_code
+        == 409
+    )
+
+    # 2. PUT /api/v1/admin/datasets/{dataset_id} (update + 404 on missing)
+    r_upd_ds = client.put(
+        "/api/v1/admin/datasets/prod_catalog.analytics.kpis",
+        headers=headers,
+        json={"approval_status": "approved"},
+    )
+    assert r_upd_ds.status_code == 200
+    assert r_upd_ds.json()["approval_status"] == "approved"
+
+    assert (
+        client.put(
+            "/api/v1/admin/datasets/prod_catalog.analytics.missing",
+            headers=headers,
+            json={"approval_status": "approved"},
+        ).status_code
+        == 404
+    )
+
+    # 3. PUT /api/v1/admin/workloads (upsert by body + 404 when missing required create fields)
+    r_put_wl = client.put(
+        "/api/v1/admin/workloads",
+        headers={**headers, "Idempotency-Key": "put-wl-1"},
+        json={
+            "entra_app_id": "app-analytics-1",
+            "uc_principal": "analytics_sp",
+            "allowed_datasets": ["prod_catalog.analytics.kpis"],
+        },
+    )
+    assert r_put_wl.status_code == 200
+    wl_id = r_put_wl.json()["workload_id"]
+
+    r_put_wl_replay = client.put(
+        "/api/v1/admin/workloads",
+        headers={**headers, "Idempotency-Key": "put-wl-1"},
+        json={
+            "entra_app_id": "app-analytics-1",
+            "uc_principal": "analytics_sp",
+            "allowed_datasets": ["prod_catalog.analytics.kpis"],
+        },
+    )
+    assert r_put_wl_replay.headers.get("X-Idempotency-Replayed") == "true"
+
+    assert (
+        client.put(
+            "/api/v1/admin/workloads",
+            headers=headers,
+            json={"workload_id": "wl-missing"},
+        ).status_code
+        == 404
+    )
+
+    # 4. PUT /api/v1/admin/workloads/{workload_id} (path update + 404 on missing)
+    r_upd_wl = client.put(
+        f"/api/v1/admin/workloads/{wl_id}",
+        headers=headers,
+        json={"status": "revoked"},
+    )
+    assert r_upd_wl.status_code == 200
+    assert r_upd_wl.json()["status"] == "revoked"
+
+    assert (
+        client.put(
+            "/api/v1/admin/workloads/wl-missing",
+            headers=headers,
+            json={"status": "revoked"},
+        ).status_code
+        == 404
+    )
+
+    # 5. POST /api/v1/admin/exports/{job_id}/cancel idempotent replay
+    r_exp = client.post(
+        "/api/v1/exports",
+        headers={"Authorization": "Bearer mock-human-finance"},
+        json={"catalog": "prod_catalog", "schema": "finance", "table": "gl_transactions", "format": "jsonl"},
+    )
+    assert r_exp.status_code == 202
+    job_id = r_exp.json()["job_id"]
+
+    op_headers = {"Authorization": "Bearer mock-service-operator", "X-Target-Environment": "development"}
+    r_c1 = client.post(
+        f"/api/v1/admin/exports/{job_id}/cancel",
+        headers={**op_headers, "Idempotency-Key": "cancel-idem-1"},
+    )
+    assert r_c1.status_code == 200
+    assert r_c1.json()["status"] == "cancelled"
+
+    r_c2 = client.post(
+        f"/api/v1/admin/exports/{job_id}/cancel",
+        headers={**op_headers, "Idempotency-Key": "cancel-idem-1"},
+    )
+    assert r_c2.status_code == 200
+    assert r_c2.headers.get("X-Idempotency-Replayed") == "true"
+
+    # 6. PUT /api/v1/admin/grants atomic idempotency in development+synthetic
+    grant_body = {
+        "principal": "finance_analysts",
+        "dataset_id": "prod_catalog.analytics.kpis",
+        "status": "active",
+    }
+    r_g1 = client.put(
+        "/api/v1/admin/grants",
+        headers={**headers, "Idempotency-Key": "grant-idem-1"},
+        json=grant_body,
+    )
+    assert r_g1.status_code == 200
+    r_g2 = client.put(
+        "/api/v1/admin/grants",
+        headers={**headers, "Idempotency-Key": "grant-idem-1"},
+        json=grant_body,
+    )
+    assert r_g2.status_code == 200
+    assert r_g2.headers.get("X-Idempotency-Replayed") == "true"
+    assert (
+        client.put(
+            "/api/v1/admin/grants",
+            headers={**headers, "Idempotency-Key": "grant-idem-1"},
+            json={**grant_body, "status": "revoked"},
+        ).status_code
+        == 409
+    )
+
+
+def test_admin_grants_fail_closed_outside_dev_synthetic(tmp_db_and_exports: tuple[str, str]) -> None:
+    from platform_core.redis_client import InMemoryRedisClient
+    from src.config import Settings
+    from src.main import create_app
+
+    snapshot_path, export_dir = tmp_db_and_exports
+    payload = {
+        "principal": "finance_analysts",
+        "dataset_id": "prod_catalog.finance.gl_transactions",
+        "status": "revoked",
+    }
+
+    # 1. Staging environment -> 403 Forbidden (using dev-like mock override disallowed, so test databricks in dev + staging with mocked validator)
+    dbx_dev = Settings(
+        environment="development",
+        enable_mock_auth=True,
+        warehouse_backend="databricks",
+        databricks_host="https://adb-12345.azuredatabricks.net",
+        databricks_warehouse_id="wh-001",
+        snapshot_path=snapshot_path,
+        export_dir=export_dir,
+    )
+    with TestClient(create_app(settings=dbx_dev, redis_client=InMemoryRedisClient())) as c_dbx:
+        r_dbx = c_dbx.put(
+            "/api/v1/admin/grants",
+            headers={"Authorization": "Bearer mock-api-steward", "X-Target-Environment": "development"},
+            json=payload,
+        )
+        assert r_dbx.status_code == 403
+
+    # 2. Non-development environment (staging) -> 403 Forbidden
+    import time
+    import httpx
+    from platform_core.auth import EntraJWTValidator
+    from tests.test_auth_and_security import _generate_rsa_jwk, _sign_jwt
+
+    tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    audience = "api://table-data-api"
+    priv, jwk = _generate_rsa_jwk("grant-kid")
+    validator = EntraJWTValidator(
+        tenant_id=tenant_id,
+        allowed_audiences=(audience,),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"keys": [jwk]}))),
+    )
+    staging_cfg = Settings(
+        environment="staging",
+        enable_mock_auth=False,
+        tenant_id=tenant_id,
+        api_audience=audience,
+        warehouse_backend="synthetic",
+        snapshot_path=snapshot_path,
+        export_dir=export_dir,
+        cursor_signing_secret="staging-secret-0123456789abcdef",
+    )
+    tok = _sign_jwt(
+        priv,
+        "grant-kid",
+        {
+            "iss": f"https://login.microsoftonline.com/{tenant_id}/v2.0",
+            "aud": audience,
+            "tid": tenant_id,
+            "oid": "oid-steward",
+            "sub": "sub-steward",
+            "scp": "TableData.Admin",
+            "roles": ["api_steward"],
+            "exp": int(time.time()) + 300,
+        },
+    )
+    with TestClient(create_app(settings=staging_cfg, redis_client=InMemoryRedisClient(), token_validator=validator)) as c_stg:
+        r_stg = c_stg.put(
+            "/api/v1/admin/grants",
+            headers={"Authorization": f"Bearer {tok}", "X-Target-Environment": "staging"},
+            json=payload,
+        )
+        assert r_stg.status_code == 403
 

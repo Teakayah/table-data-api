@@ -63,79 +63,69 @@ class ExportService:
             "format": export_format,
         }
 
-        if idempotency_key:
-            cached = self.store.idempotency_guard.check(
-                actor=caller.oid,
-                action=action,
-                idempotency_key=idempotency_key,
-                payload=payload_sig,
-            )
-            if cached is not None:
-                return cached["body"], True
-
-        filter_cols = [f.column for f in filters]
-        policy, effective_cols = self.governance.resolve_and_authorize_dataset(
-            caller,
-            catalog,
-            schema,
-            table,
-            requested_columns=columns,
-            filter_columns=filter_cols,
-            for_export=True,
-        )
-
-        # Verify caller has active SELECT grant (and OBO credential exchange works)
-        await self.obo_adapter.exchange_for_databricks(caller)
-        await self.warehouse.check_select_grant(caller, catalog, schema, table)
-
-        quotas = self.store.get_quotas(caller.oid)
-        active_for_caller = self.store.count_active_exports_for_caller(caller.oid)
-        if active_for_caller >= int(quotas["max_concurrent_exports"]):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Per-caller concurrent export quota exceeded",
-                headers={"Retry-After": "10"},
+        async def _op() -> tuple[int, dict[str, Any]]:
+            filter_cols = [f.column for f in filters]
+            policy, effective_cols = self.governance.resolve_and_authorize_dataset(
+                caller,
+                catalog,
+                schema,
+                table,
+                requested_columns=columns,
+                filter_columns=filter_cols,
+                for_export=True,
             )
 
-        job = self.store.create_export_job(
-            {
-                "caller_oid": caller.oid,
-                "caller_email": caller.email,
-                "caller_type": caller.caller_type,
-                "uc_principal": caller.uc_principal or caller.app_id or caller.email,
-                "dataset_id": policy["dataset_id"],
-                "catalog_name": catalog,
-                "schema_name": schema,
-                "table_name": table,
-                "columns": effective_cols,
-                "filters": [f.model_dump(mode="json") for f in filters],
-                "format": export_format,
-                "status": "queued",
-                "correlation_id": correlation_id,
-            }
-        )
+            # Verify caller has active SELECT grant (and OBO credential exchange works)
+            await self.obo_adapter.exchange_for_databricks(caller)
+            await self.warehouse.check_select_grant(caller, catalog, schema, table)
 
-        response_body = self._format_job_response(job)
-        if idempotency_key:
-            self.store.idempotency_guard.record(
-                actor=caller.oid,
-                action=action,
-                idempotency_key=idempotency_key,
-                payload=payload_sig,
-                status_code=status.HTTP_202_ACCEPTED,
-                body=response_body,
+            quotas = self.store.get_quotas(caller.oid)
+            active_for_caller = self.store.count_active_exports_for_caller(caller.oid)
+            if active_for_caller >= int(quotas["max_concurrent_exports"]):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Per-caller concurrent export quota exceeded",
+                    headers={"Retry-After": "10"},
+                )
+
+            job = self.store.create_export_job(
+                {
+                    "caller_oid": caller.oid,
+                    "caller_email": caller.email,
+                    "caller_type": caller.caller_type,
+                    "uc_principal": caller.uc_principal or caller.app_id or caller.email,
+                    "dataset_id": policy["dataset_id"],
+                    "catalog_name": catalog,
+                    "schema_name": schema,
+                    "table_name": table,
+                    "columns": effective_cols,
+                    "filters": [f.model_dump(mode="json") for f in filters],
+                    "format": export_format,
+                    "status": "queued",
+                    "correlation_id": correlation_id,
+                }
             )
 
-        self.governance.record_audit(
-            correlation_id=correlation_id,
-            caller=caller,
-            action="export.create",
-            resource=job["job_id"],
-            table_full_name=policy["dataset_id"],
-            outcome="success",
-            details={"format": export_format, "column_count": len(effective_cols)},
+            response_body = self._format_job_response(job)
+            self.governance.record_audit(
+                correlation_id=correlation_id,
+                caller=caller,
+                action="export.create",
+                resource=job["job_id"],
+                table_full_name=policy["dataset_id"],
+                outcome="success",
+                details={"format": export_format, "column_count": len(effective_cols)},
+            )
+            return status.HTTP_202_ACCEPTED, response_body
+
+        _status_code, response_body, replayed = await self.store.execute_idempotent_async(
+            _op,
+            actor_oid=caller.oid,
+            action=action,
+            idempotency_key=idempotency_key,
+            payload=payload_sig,
         )
-        return response_body, False
+        return response_body, replayed
 
     @staticmethod
     def _format_job_response(job: dict[str, Any]) -> dict[str, Any]:
@@ -156,18 +146,31 @@ class ExportService:
             "error_message": job["error_message"],
         }
 
+    def _resolve_safe_artifact_path(self, artifact_path: str) -> Path:
+        base_dir = Path(self.settings.export_dir).resolve()
+        candidate = Path(artifact_path).resolve()
+        if not candidate.is_relative_to(base_dir):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Export artifact path escapes configured export directory",
+            )
+        return candidate
+
     def _check_lazy_expiry(self, job: dict[str, Any]) -> dict[str, Any]:
         if job["status"] == "completed" and job.get("expires_at"):
             exp_dt = parse_utc(job["expires_at"])
             if exp_dt and utc_now() >= exp_dt:
                 artifact_path = job.get("artifact_path")
-                if artifact_path and os.path.exists(artifact_path):
-                    try:
-                        os.remove(artifact_path)
-                    except OSError:
-                        pass
+                if artifact_path:
+                    safe_path = self._resolve_safe_artifact_path(artifact_path)
+                    if safe_path.exists():
+                        try:
+                            os.remove(safe_path)
+                        except OSError:
+                            pass
                 updated = self.store.update_export_job(
                     job["job_id"],
+                    expected_statuses={"completed"},
                     status="expired",
                     artifact_path=None,
                 )
@@ -230,13 +233,20 @@ class ExportService:
             )
 
         artifact_path = job.get("artifact_path")
-        if not artifact_path or not os.path.exists(artifact_path):
+        if not artifact_path:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
                 detail="Export artifact is no longer available",
             )
 
-        data = Path(artifact_path).read_bytes()
+        safe_path = self._resolve_safe_artifact_path(artifact_path)
+        try:
+            data = safe_path.read_bytes()
+        except FileNotFoundError:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Export artifact is no longer available",
+            ) from None
         media_type = "application/x-ndjson" if job["format"] == "jsonl" else "text/csv; charset=utf-8"
         filename = f"{job['job_id']}.{job['format']}"
 

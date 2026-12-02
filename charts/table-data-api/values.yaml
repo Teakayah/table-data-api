@@ -11,15 +11,15 @@ platform-app:
 
   auth:
     enableMockAuth: false
-    tenantId: "00000000-0000-0000-0000-000000000000"
-    clientId: "00000000-0000-0000-0000-000000000001"
+    tenantId: ""
+    clientId: ""
     apiAudience: "api://table-data-api"
 
   securityContext:
     runAsNonRoot: true
-    runAsUser: 1000
-    runAsGroup: 1000
-    fsGroup: 1000
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
@@ -105,16 +105,12 @@ platform-app:
   syncWorker:
     enabled: true
     replicas: 1
-    image:
-      repository: ghcr.io/contoso/table-data-api
-      tag: "1.0.0"
-      digest: ""
 
   config:
     LOG_LEVEL: INFO
     AIRGAPPED_MODE: "true"
     WAREHOUSE_BACKEND: databricks
-    REQUIRE_MFA_AMR: "false"
+    REQUIRE_MFA_AMR: "true"
     REQUIRED_AUTH_CONTEXT: ""
     REQUIRED_ADMIN_AUTH_CONTEXT: ""
     API_SCOPE_URI: "api://table-data-api"
@@ -124,7 +120,7 @@ platform-app:
     DATABRICKS_WAREHOUSE_ID: ""
     DATABRICKS_WORKLOAD_CLIENT_IDS: "{}"
     DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
-    EXPORT_DIR: /tmp/exports
+    EXPORT_DIR: /var/data/exports
     EXPORT_ARTIFACT_TTL_SECONDS: "900"
     EXPORT_JOB_TIMEOUT_SECONDS: "120"
     CURSOR_TTL_SECONDS: "600"
@@ -134,15 +130,17 @@ platform-app:
     RATE_LIMIT_PER_MINUTE: "1000"
 
   secrets:
-    CLIENT_ID:
-      name: table-data-api-secrets
-      key: client-id
     CLIENT_SECRET:
       name: table-data-api-secrets
       key: client-secret
     CURSOR_SIGNING_SECRET:
       name: table-data-api-secrets
       key: cursor-signing-secret
+
+warehouseSync:
+  catalog: ""
+  schema: ""
+  credentialsSecret: table-data-api-warehouse-sync
 
 exportWorker:
   replicas: 2
@@ -159,3 +157,12 @@ exportWorker:
     minReplicas: 2
     maxReplicas: 8
     targetCPUUtilizationPercentage: 75
+
+exportsPersistence:
+  enabled: true
+  accessMode: ReadWriteMany
+  size: 5Gi
+  storageClassName: ""
+  mountPath: /var/data/exports
+
+syncWorkerPollIntervalSeconds: 5.0
