@@ -9,10 +9,11 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from platform_core.auth import EntraJWTValidator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from src.auth import Authenticator, EntraOBOAdapter, JWKSClient
+from src.auth import Authenticator, EntraOBOAdapter
 from src.config import Settings
 from src.exports import ExportService
 from src.governance import GovernanceService
@@ -46,7 +47,7 @@ def create_app(
     settings: Settings | None = None,
     store: StateStore | None = None,
     warehouse: WarehouseExecutor | None = None,
-    jwks_client: JWKSClient | None = None,
+    token_validator: EntraJWTValidator | None = None,
     obo_adapter: EntraOBOAdapter | None = None,
 ) -> FastAPI:
     """Create and configure the Table Data API FastAPI application."""
@@ -70,13 +71,16 @@ def create_app(
     else:
         wh = SyntheticUnityCatalogExecutor(state_store)
 
-    jwks = jwks_client or JWKSClient(cfg.jwks_uri)
+    validator = token_validator or EntraJWTValidator(
+        tenant_id=cfg.tenant_id, allowed_audiences=(cfg.api_audience,), jwks_uri=cfg.jwks_uri
+    )
     obo = obo_adapter or EntraOBOAdapter(cfg)
-    authenticator = Authenticator(cfg, state_store, jwks_client=jwks)
+    authenticator = Authenticator(cfg, state_store, token_validator=validator)
     governance = GovernanceService(cfg, state_store)
     export_service = ExportService(cfg, state_store, governance, wh, obo)
 
     audience = cfg.api_audience or "api://table-data-api"
+    scope_uri = cfg.api_scope_uri or audience
     tenant_id = cfg.tenant_id or "00000000-0000-0000-0000-000000000000"
 
     app = FastAPI(
@@ -91,14 +95,13 @@ def create_app(
             "clientId": cfg.entra_pkce_client_id or "00000000-0000-0000-0000-000000000001",
             "appName": "Table Data API Swagger UI",
             "usePkceWithAuthorizationCodeGrant": True,
-            "scopes": f"{audience}/TableData.Read",
+            "scopes": f"{scope_uri}/TableData.Read",
         },
     )
 
     app.state.settings = cfg
     app.state.store = state_store
     app.state.warehouse = wh
-    app.state.jwks_client = jwks
     app.state.obo_adapter = obo
     app.state.authenticator = authenticator
     app.state.governance = governance
@@ -118,6 +121,7 @@ def create_app(
                 "X-Target-Environment",
                 "Idempotency-Key",
             ],
+            expose_headers=["WWW-Authenticate"],
         )
 
     app.include_router(health.router)
@@ -149,12 +153,12 @@ def create_app(
                     "authorizationUrl": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/authorize",
                     "tokenUrl": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
                     "scopes": {
-                        f"{audience}/TableData.Read": "Read governed table data on behalf of signed-in user"
+                        f"{scope_uri}/TableData.Read": "Read governed table data on behalf of signed-in user"
                     },
                 }
             },
         }
-        schema["security"] = [{"BearerAuth": []}, {"EntraOAuth2PKCE": [f"{audience}/TableData.Read"]}]
+        schema["security"] = [{"BearerAuth": []}, {"EntraOAuth2PKCE": [f"{scope_uri}/TableData.Read"]}]
         app.openapi_schema = schema
         return app.openapi_schema
 

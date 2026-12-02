@@ -268,9 +268,9 @@ async def developer_onboarding(request: Request) -> DeveloperOnboardingResponse:
             "pkce_client_id": settings.entra_pkce_client_id or "<SPA_OR_SWAGGER_PKCE_CLIENT_ID>",
             "authorization_url": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/authorize",
             "token_url": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
-            "delegated_scope": f"{audience}/TableData.Read",
+            "delegated_scope": f"{settings.api_scope_uri or audience}/TableData.Read",
             "workload_app_role": "TableData.Workload.Read",
-            "mfa_required": settings.require_mfa_amr,
+            "mfa_required": bool(settings.required_auth_context or settings.require_mfa_amr),
         },
         databricks_obo_target=settings.databricks_resource_id,
         onboarding_steps=[

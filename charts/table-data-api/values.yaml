@@ -9,6 +9,8 @@ image:
 environment: production
 warehouseBackend: databricks
 requireMfaAmr: true
+requiredAuthContext: ""
+requiredAdminAuthContext: ""
 databricksResourceId: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
 exportArtifactTtlSeconds: 900
 exportJobTimeoutSeconds: 120
@@ -20,11 +22,13 @@ queryTimeoutSeconds: 30
 entra:
   tenantId: ""
   apiAudience: "api://table-data-api"
+  apiScopeUri: ""
   pkceClientId: ""
 
 databricks:
   host: ""
   warehouseId: ""
+  workloadClientIds: {}
 
 database:
   stateDbPath: /app/data/table_data_api.db

@@ -1,6 +1,9 @@
 services:
   api:
-    build: .
+    build: &table-data-build
+      context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
       - "8000:8000"
     environment:
@@ -20,7 +23,7 @@ services:
       retries: 3
 
   worker:
-    build: .
+    build: *table-data-build
     command: ["python", "-m", "src.worker", "--poll-interval", "1.0"]
     environment:
       ENVIRONMENT: development

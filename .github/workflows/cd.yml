@@ -25,6 +25,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check shared source configuration
+        env:
+          COMMON_REPOSITORY: ${{ vars.PLATFORM_COMMON_REPOSITORY }}
+          COMMON_REF: ${{ vars.PLATFORM_COMMON_REF }}
+        run: |
+          if [[ -z "$COMMON_REPOSITORY" || ! "$COMMON_REF" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Set PLATFORM_COMMON_REPOSITORY and PLATFORM_COMMON_REF to the shared repo and a full commit SHA."
+            exit 1
+          fi
+      - name: Check out platform-core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PLATFORM_COMMON_REPOSITORY }}
+          ref: ${{ vars.PLATFORM_COMMON_REF }}
+          path: .platform-common
+          token: ${{ secrets.PLATFORM_COMMON_READ_TOKEN || github.token }}
+          persist-credentials: false
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -39,6 +57,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          build-contexts: |
+            platform_common=./.platform-common
           push: true
           tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
 

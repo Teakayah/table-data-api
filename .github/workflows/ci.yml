@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/common-platform]
   pull_request:
     branches: [main]
 
@@ -15,6 +15,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check shared source configuration
+        env:
+          COMMON_REPOSITORY: ${{ vars.PLATFORM_COMMON_REPOSITORY }}
+          COMMON_REF: ${{ vars.PLATFORM_COMMON_REF }}
+        run: |
+          if [[ -z "$COMMON_REPOSITORY" || ! "$COMMON_REF" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Set PLATFORM_COMMON_REPOSITORY and PLATFORM_COMMON_REF to the shared repo and a full commit SHA."
+            exit 1
+          fi
+      - name: Check out platform-core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PLATFORM_COMMON_REPOSITORY }}
+          ref: ${{ vars.PLATFORM_COMMON_REF }}
+          path: .platform-common
+          token: ${{ secrets.PLATFORM_COMMON_READ_TOKEN || github.token }}
+          persist-credentials: false
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -23,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          pip install -r requirements-dev.txt ./.platform-common/packages/platform-core
 
       - name: Run pytest suite
         run: pytest tests/ -v --junitxml=junit.xml
@@ -35,7 +53,7 @@ jobs:
         run: bandit -r src -ll -q
 
       - name: Run pip-audit vulnerability scan (blocking)
-        run: pip-audit -r requirements.txt
+        run: pip-audit --local
 
       - name: Validate Helm and K8s YAML manifests
         run: |

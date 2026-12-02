@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+import re
 import time
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
+import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
-from jose import jwt
+from fastapi import HTTPException
+from platform_core.auth import EntraJWTValidator
 
-from src.auth import CallerIdentity, EntraOBOAdapter, JWKSClient
+from src.auth import CallerIdentity, EntraOBOAdapter
 from src.config import DEV_DEFAULT_CURSOR_SECRET, Settings
 from src.main import create_app
 from src.warehouse import DatabricksStatementExecutor
@@ -101,7 +106,9 @@ def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tu
         return httpx.Response(200, json={"keys": jwks_state["keys"]})
 
     mock_http = httpx.AsyncClient(transport=httpx.MockTransport(jwks_handler))
-    jwks_client = JWKSClient(f"https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys", http_client=mock_http)
+    validator = EntraJWTValidator(
+        tenant_id=tenant_id, allowed_audiences=(audience,), http_client=mock_http,
+    )
 
     settings = Settings(
         environment="production",
@@ -113,7 +120,7 @@ def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tu
         export_dir=export_dir,
         cursor_signing_secret="prod-high-entropy-secret-987654321",
     )
-    app = create_app(settings=settings, jwks_client=jwks_client)
+    app = create_app(settings=settings, token_validator=validator)
 
     now = int(time.time())
     base_claims = {
@@ -212,6 +219,57 @@ def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tu
             },
         )
         assert prod_client.get("/api/v1/tables", headers={"Authorization": f"Bearer {no_role_mi}"}).status_code == 403
+
+
+def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_exports):
+    db_path, export_dir = tmp_db_and_exports
+    tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    audience = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    issuer = f"https://login.microsoftonline.com/{tenant}/v2.0"
+    private_key, signing_key = _generate_rsa_jwk("fixture-key")
+    jwks = httpx.MockTransport(lambda _: httpx.Response(200, json={"keys": [signing_key]}))
+    settings = Settings(
+        environment="staging", tenant_id=tenant, api_audience=audience,
+        required_auth_context="c1", required_admin_auth_context="c2",
+        allowed_origins=["https://browser.example.test"], state_db_path=db_path, export_dir=export_dir,
+        cursor_signing_secret="staging-fixture-secret-for-testing-only",
+    )
+    validator = EntraJWTValidator(tenant_id=tenant, allowed_audiences=(audience,),
+                                 http_client=httpx.AsyncClient(transport=jwks))
+    app = create_app(settings=settings, token_validator=validator)
+
+    def request(client, endpoint, scope, *, auth_context=None, roles=None):
+        claims = {
+            "iss": issuer, "aud": audience, "tid": tenant, "sub": "reader",
+            "exp": int(time.time()) + 300, "scp": scope, "roles": roles or [],
+        }
+        if auth_context:
+            claims["acrs"] = [auth_context]
+        token = _sign_jwt(private_key, "fixture-key", claims)
+        return client.get(
+            endpoint, headers={"Authorization": f"Bearer {token}", "Origin": "https://browser.example.test"},
+        )
+
+    with TestClient(app) as client:
+        for endpoint, scope, context, roles in (
+            ("/api/v1/tables", "TableData.Read", "c1", []),
+            ("/api/v1/admin/status", "TableData.Admin", "c2", ["operations_viewer"]),
+        ):
+            response = request(client, endpoint, scope, roles=roles)
+            assert response.status_code == 401
+            header = response.headers["WWW-Authenticate"]
+            assert header.startswith(f'Bearer realm="{tenant}"')
+            assert f'authorization_uri="https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"' in header
+            assert 'error="insufficient_claims"' in header
+            claims = re.search(r'claims="([^"]+)"', header)
+            assert claims
+            assert json.loads(base64.b64decode(claims[1])) == {
+                "access_token": {"acrs": {"essential": True, "value": context}}
+            }
+            assert response.headers["Access-Control-Expose-Headers"] == "WWW-Authenticate"
+            assert request(client, endpoint, scope, auth_context=context, roles=roles).status_code == 200
+
+        assert request(client, "/api/v1/admin/status", "TableData.Admin", auth_context="c2").status_code == 403
 
 
 def test_mfa_enforcement_in_dev_mode(tmp_db_and_exports: tuple[str, str]) -> None:
@@ -324,6 +382,40 @@ def test_entra_obo_exchange_and_databricks_statement_executor(tmp_db_and_exports
         assert exc_info.value.status_code == 403
 
     asyncio.run(_run())
+
+
+def test_workload_exchange_uses_only_its_configured_federated_principal() -> None:
+    workload_oid = "11111111-1111-1111-1111-111111111111"
+    principal_id = "22222222-2222-2222-2222-222222222222"
+    requests = []
+
+    def exchange(request):
+        requests.append(request)
+        return httpx.Response(200, json={"access_token": "scoped-to-workload", "expires_in": 300})
+
+    async def run():
+        settings = Settings(
+            warehouse_backend="databricks", databricks_host="https://warehouse.example.test",
+            databricks_workload_client_ids={workload_oid: principal_id}, client_secret="shared-api-secret",
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as client:
+            adapter = EntraOBOAdapter(settings, http_client=client)
+            caller = CallerIdentity(
+                caller_type="workload", oid=workload_oid, sub=workload_oid, email="", name="",
+                tenant_id="local-test", raw_token="stub-workload-assertion",
+            )
+            assert await adapter.exchange_for_databricks(caller) == "scoped-to-workload"
+            caller.oid = "unmapped"
+            with pytest.raises(HTTPException, match="federation is not configured"):
+                await adapter.exchange_for_databricks(caller)
+
+    asyncio.run(run())
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://warehouse.example.test/oidc/v1/token"
+    form = parse_qs(requests[0].content.decode())
+    assert form["client_id"] == [principal_id]
+    assert form["subject_token"] == ["stub-workload-assertion"]
+    assert "client_secret" not in form
 
 
 def test_workload_identity_allowed_vs_unmapped_and_disallowed_table(client: TestClient) -> None:

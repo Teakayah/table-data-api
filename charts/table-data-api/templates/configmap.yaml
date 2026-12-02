@@ -10,12 +10,16 @@ data:
   SERVICE_VERSION: {{ .Chart.AppVersion | quote }}
   WAREHOUSE_BACKEND: {{ .Values.warehouseBackend | quote }}
   REQUIRE_MFA_AMR: {{ .Values.requireMfaAmr | quote }}
+  REQUIRED_AUTH_CONTEXT: {{ .Values.requiredAuthContext | quote }}
+  REQUIRED_ADMIN_AUTH_CONTEXT: {{ .Values.requiredAdminAuthContext | quote }}
   DATABRICKS_RESOURCE_ID: {{ .Values.databricksResourceId | quote }}
   TENANT_ID: {{ .Values.entra.tenantId | quote }}
   API_AUDIENCE: {{ .Values.entra.apiAudience | quote }}
+  API_SCOPE_URI: {{ .Values.entra.apiScopeUri | quote }}
   ENTRA_PKCE_CLIENT_ID: {{ .Values.entra.pkceClientId | quote }}
   DATABRICKS_HOST: {{ .Values.databricks.host | quote }}
   DATABRICKS_WAREHOUSE_ID: {{ .Values.databricks.warehouseId | quote }}
+  DATABRICKS_WORKLOAD_CLIENT_IDS: {{ .Values.databricks.workloadClientIds | toJson | quote }}
   STATE_DB_PATH: {{ .Values.database.stateDbPath | quote }}
   EXPORT_DIR: "/app/data/exports"
   EXPORT_ARTIFACT_TTL_SECONDS: {{ .Values.exportArtifactTtlSeconds | quote }}

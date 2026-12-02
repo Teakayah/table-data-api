@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, status
-from jose import JWTError, jwt
+from platform_core.auth import AuthError, EntraJWTValidator, IdentityProviderUnavailable
 
 from src.config import Settings
 from src.store import StateStore
@@ -49,6 +52,7 @@ class CallerIdentity:
     scopes: tuple[str, ...] = ()
     app_roles: tuple[str, ...] = ()
     amr: tuple[str, ...] = ()
+    authentication_contexts: tuple[str, ...] = ()
     admin_roles: tuple[str, ...] = ()
     is_mock: bool = False
     raw_token: str = field(default="", repr=False)
@@ -67,73 +71,6 @@ class CallerIdentity:
         return any(role in allowed_roles for role in self.admin_roles)
 
 
-class JWKSClient:
-    """Async RS256 JWKS client with lock-guarded kid-miss refresh."""
-
-    def __init__(
-        self,
-        jwks_uri: str,
-        http_client: httpx.AsyncClient | None = None,
-        cache_ttl_seconds: int = 3600,
-    ) -> None:
-        self.jwks_uri = jwks_uri
-        self._http_client = http_client
-        self._cache_ttl_seconds = cache_ttl_seconds
-        self._lock = asyncio.Lock()
-        self._keys_by_kid: dict[str, dict[str, Any]] = {}
-        self._fetched_at: float = 0.0
-
-    async def _fetch_jwks(self) -> dict[str, dict[str, Any]]:
-        owns_client = self._http_client is None
-        client = self._http_client or httpx.AsyncClient(timeout=10.0)
-        try:
-            resp = await client.get(self.jwks_uri)
-            resp.raise_for_status()
-            payload = resp.json()
-            keys = payload.get("keys", [])
-            return {k["kid"]: k for k in keys if isinstance(k, dict) and k.get("kid")}
-        finally:
-            if owns_client:
-                await client.aclose()
-
-    async def get_signing_key(self, kid: str) -> dict[str, Any]:
-        now = time.monotonic()
-        if (
-            self._keys_by_kid
-            and kid in self._keys_by_kid
-            and (now - self._fetched_at) < self._cache_ttl_seconds
-        ):
-            return self._keys_by_kid[kid]
-
-        async with self._lock:
-            now = time.monotonic()
-            if (
-                self._keys_by_kid
-                and kid in self._keys_by_kid
-                and (now - self._fetched_at) < self._cache_ttl_seconds
-            ):
-                return self._keys_by_kid[kid]
-
-            # Refresh JWKS on cold cache, expiry, or kid miss
-            try:
-                self._keys_by_kid = await self._fetch_jwks()
-                self._fetched_at = time.monotonic()
-            except Exception as exc:
-                logger.warning("JWKS refresh failed: %s", type(exc).__name__)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Unable to retrieve identity provider signing keys",
-                ) from exc
-
-            if kid not in self._keys_by_kid:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token signing key (kid) is unknown",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            return self._keys_by_kid[kid]
-
-
 class EntraOBOAdapter:
     """Exchanges caller assertions for short-lived Databricks-scoped tokens."""
 
@@ -148,7 +85,7 @@ class EntraOBOAdapter:
         self._cache: dict[str, tuple[str, float]] = {}
 
     async def exchange_for_databricks(self, caller: CallerIdentity) -> str:
-        """Obtain a Databricks-scoped token for the caller (OBO for humans, client creds for workloads)."""
+        """Exchange human tokens with Entra OBO and workload tokens with Databricks federation."""
         if caller.is_mock and self.settings.warehouse_backend == "synthetic":
             return f"synthetic-scoped-token:{caller.uc_principal or caller.oid}"
 
@@ -167,39 +104,40 @@ class EntraOBOAdapter:
             if cached and cached[1] > time.monotonic() + 30:
                 return cached[0]
 
-            if not self.settings.client_id or not self.settings.client_secret:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Credential exchange configuration missing for Databricks OBO",
-                )
-
-            databricks_scope = f"{self.settings.databricks_resource_id}/.default"
             if caller.caller_type == "workload":
+                client_id = self.settings.databricks_workload_client_ids.get(caller.oid)
+                if not client_id or not caller.raw_token:
+                    raise HTTPException(403, "Databricks federation is not configured for this workload.")
+                token_url = f"{self.settings.databricks_host}/oidc/v1/token"
                 form_data = {
-                    "grant_type": "client_credentials",
-                    "client_id": self.settings.client_id,
-                    "client_secret": self.settings.client_secret,
-                    "scope": databricks_scope,
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                    "subject_token": caller.raw_token,
+                    "client_id": client_id,
+                    "scope": "sql",
                 }
             else:
+                if not self.settings.client_id or not self.settings.client_secret or not caller.raw_token:
+                    raise HTTPException(403, "Caller credential or Databricks OBO configuration is missing.")
+                token_url = self.settings.obo_token_url
                 form_data = {
                     "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                     "requested_token_use": "on_behalf_of",
                     "client_id": self.settings.client_id,
                     "client_secret": self.settings.client_secret,
                     "assertion": caller.raw_token,
-                    "scope": databricks_scope,
+                    "scope": f"{self.settings.databricks_resource_id}/.default",
                 }
 
             owns_client = self._http_client is None
             client = self._http_client or httpx.AsyncClient(timeout=10.0)
             try:
-                resp = await client.post(self.settings.obo_token_url, data=form_data)
+                resp = await client.post(token_url, data=form_data)
                 if resp.status_code != 200:
-                    logger.warning("Entra token exchange rejected with status=%s", resp.status_code)
+                    logger.warning("Databricks credential exchange rejected with status=%s", resp.status_code)
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Entra credential exchange for Databricks failed",
+                        detail="Credential exchange for Databricks failed",
                     )
                 payload = resp.json()
                 access_token = payload.get("access_token")
@@ -350,11 +288,11 @@ class Authenticator:
         self,
         settings: Settings,
         store: StateStore,
-        jwks_client: JWKSClient | None = None,
+        token_validator: EntraJWTValidator,
     ) -> None:
         self.settings = settings
         self.store = store
-        self.jwks_client = jwks_client or JWKSClient(settings.jwks_uri)
+        self.token_validator = token_validator
 
     def _extract_bearer_token(self, request: Request) -> str:
         auth_header = request.headers.get("Authorization", "")
@@ -396,71 +334,6 @@ class Authenticator:
             raw_token=token,
         )
 
-    async def _decode_entra_jwt(self, token: str) -> dict[str, Any]:
-        try:
-            header = jwt.get_unverified_header(token)
-        except JWTError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Malformed JWT header",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from exc
-
-        if header.get("alg") != "RS256":
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Unsupported JWT signing algorithm; RS256 is required",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        kid = header.get("kid")
-        if not kid:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Missing JWT key identifier (kid)",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        key_jwk = await self.jwks_client.get_signing_key(kid)
-        try:
-            claims = jwt.decode(
-                token,
-                key_jwk,
-                algorithms=["RS256"],
-                audience=self.settings.api_audience,
-                options={
-                    "verify_aud": True,
-                    "verify_exp": True,
-                    "verify_nbf": True,
-                    "verify_iss": False,
-                },
-            )
-        except JWTError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired Entra access token",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from exc
-
-        valid_issuers = {self.settings.entra_issuer_v2, self.settings.entra_issuer_v1}
-        issuer = claims.get("iss")
-        if issuer not in valid_issuers:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token issuer does not match configured Entra tenant",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        tid = claims.get("tid")
-        if tid != self.settings.tenant_id:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token tenant does not match configured TENANT_ID",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        return claims
-
     def _claims_to_identity(self, claims: dict[str, Any], token: str) -> CallerIdentity:
         oid = str(claims.get("oid") or claims.get("sub") or "")
         if not oid:
@@ -483,16 +356,22 @@ class Authenticator:
 
         raw_amr = claims.get("amr", [])
         amr = tuple(str(a).lower() for a in raw_amr) if isinstance(raw_amr, list) else ()
+        raw_acrs = claims.get("acrs", [])
+        authentication_contexts = tuple(str(a) for a in raw_acrs) if isinstance(raw_acrs, list) else ()
 
         admin_roles = tuple(r for r in roles if r in ALL_ADMIN_ROLES)
         app_roles = tuple(r for r in roles if r not in ALL_ADMIN_ROLES)
 
         app_id = str(claims.get("azp") or claims.get("appid") or "")
         is_app_token = claims.get("idtyp") == "app" or (
-            "TableData.Workload.Read" in app_roles and not scopes
+            self.settings.warehouse_backend == "synthetic" and "TableData.Workload.Read" in app_roles and not scopes
         )
 
         if is_app_token:
+            if self.settings.warehouse_backend == "databricks" and (
+                not claims.get("oid") or not app_id or scopes
+            ):
+                raise HTTPException(401, "Valid Entra workload identity claims are required.")
             caller_type = "workload"
         elif admin_roles and "TableData.Read" not in scopes:
             caller_type = "admin"
@@ -520,6 +399,7 @@ class Authenticator:
             scopes=scopes,
             app_roles=app_roles,
             amr=amr,
+            authentication_contexts=authentication_contexts,
             admin_roles=admin_roles,
             is_mock=False,
             raw_token=token,
@@ -539,8 +419,32 @@ class Authenticator:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        claims = await self._decode_entra_jwt(token)
+        try:
+            claims = await self.token_validator.decode_access_token(token)
+        except IdentityProviderUnavailable:
+            logger.warning("Entra signing keys unavailable.")
+            raise HTTPException(503, "Unable to retrieve identity provider signing keys.") from None
+        except AuthError:
+            raise HTTPException(
+                401, "Invalid or expired Entra access token.", headers={"WWW-Authenticate": "Bearer"}
+            ) from None
         return self._claims_to_identity(claims, token)
+
+    def _require_authentication_context(self, caller: CallerIdentity, context: str) -> None:
+        if not context or context in caller.authentication_contexts:
+            return
+        request = {"access_token": {"acrs": {"essential": True, "value": context}}}
+        claims = base64.b64encode(json.dumps(request, separators=(",", ":")).encode()).decode()
+        tenant = quote(self.settings.tenant_id, safe="")
+        challenge = (
+            f'Bearer realm="{tenant}", '
+            f'authorization_uri="https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize", '
+            f'error="insufficient_claims", cc_type="authcontext", claims="{claims}"'
+        )
+        raise HTTPException(
+            401, "Entra Conditional Access authentication is required.",
+            headers={"WWW-Authenticate": challenge},
+        )
 
     def enforce_data_caller(self, caller: CallerIdentity) -> CallerIdentity:
         """Enforce delegated scope + optional MFA for humans, or app role + workload mapping."""
@@ -576,6 +480,7 @@ class Authenticator:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Multi-factor authentication (amr='mfa') is required",
             )
+        self._require_authentication_context(caller, self.settings.required_auth_context)
 
         if not caller.uc_principal:
             # Default UC principal mapping for real Entra human tokens without explicit claim
@@ -588,6 +493,10 @@ class Authenticator:
         caller: CallerIdentity,
         allowed_roles: frozenset[str] | set[str],
     ) -> CallerIdentity:
+        if not caller.is_mock and self.settings.environment != "development" and (
+            caller.caller_type == "workload" or "TableData.Admin" not in caller.scopes
+        ):
+            raise HTTPException(403, "TableData.Admin delegated scope is required.")
         if not caller.admin_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -598,6 +507,7 @@ class Authenticator:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Caller role {caller.admin_roles} lacks required permission",
             )
+        self._require_authentication_context(caller, self.settings.required_admin_auth_context)
         return caller
 
 

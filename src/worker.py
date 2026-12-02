@@ -51,6 +51,11 @@ class ExportWorker:
         Path(self.settings.export_dir).mkdir(parents=True, exist_ok=True)
 
     async def process_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.warehouse_backend == "databricks":
+            return self.store.update_export_job(
+                job["job_id"], status="failed", error_code="live_exports_disabled",
+                error_message="Live export execution is unavailable.", completed_at=utc_iso(),
+            ) or job
         start_ts = time.monotonic()
         job_id = job["job_id"]
         caller = CallerIdentity(

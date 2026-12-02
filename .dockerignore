@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!src/
+!src/**
+!openapi/
+!openapi/**
+**/__pycache__/
+**/*.pyc

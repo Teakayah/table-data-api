@@ -57,6 +57,8 @@ class ExportService:
         idempotency_key: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Validate policies/grants/quotas and enqueue a durable export job."""
+        if self.settings.warehouse_backend == "databricks":
+            raise HTTPException(503, "Live exports are unavailable until delegated execution is configured.")
         action = "POST:/api/v1/exports"
         payload_sig = {
             "catalog": catalog,
@@ -181,6 +183,8 @@ class ExportService:
 
     async def verify_export_access(self, caller: CallerIdentity, job_id: str) -> dict[str, Any]:
         """Re-verify ownership, active dataset policy, and live UC grant on poll or download."""
+        if self.settings.warehouse_backend == "databricks":
+            raise HTTPException(503, "Live exports are unavailable until delegated execution is configured.")
         job = self.store.get_export_job(job_id)
         if not job:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Export job not found")

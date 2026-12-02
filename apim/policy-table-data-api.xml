@@ -3,7 +3,7 @@
     <base />
     <!-- Correlation ID propagation -->
     <choose>
-      <when condition="@(!context.Request.Headers.ContainsKey("X-Correlation-ID"))">
+      <when condition='@(!context.Request.Headers.ContainsKey("X-Correlation-ID"))'>
         <set-header name="X-Correlation-ID" exists-action="override">
           <value>@(Guid.NewGuid().ToString())</value>
         </set-header>
@@ -28,8 +28,8 @@
     </validate-jwt>
 
     <!-- Per-subscription / caller rate limit & burst protection -->
-    <rate-limit-by-key calls="120" renewal-period="60" counter-key="@(context.Request.Headers.GetValueOrDefault("Authorization","anonymous").AsJwt()?.Claims.GetValueOrDefault("oid", context.Subscription?.Id ?? context.Request.IpAddress))" increment-condition="@(context.Response.StatusCode != 401)" />
-    <quota-by-key calls="25000" renewal-period="86400" counter-key="@(context.Subscription?.Id ?? "default")" />
+    <rate-limit-by-key calls="120" renewal-period="60" counter-key='@(context.Request.Headers.GetValueOrDefault("Authorization","anonymous").AsJwt()?.Claims.GetValueOrDefault("oid", context.Subscription?.Id ?? context.Request.IpAddress))' increment-condition="@(context.Response.StatusCode != 401)" />
+    <quota-by-key calls="25000" renewal-period="86400" counter-key='@(context.Subscription?.Id ?? "default")' />
 
     <!-- Strip APIM subscription header before forwarding to backend -->
     <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
