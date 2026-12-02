@@ -17,6 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from platform_core.sync_worker import (
+    DatabricksSQLWarehouseSink,
+    DrainResult,
+    InMemoryWarehouseSink,
+    SnapshotRebuildResult,
+    WarehouseSink,
+)
 
 from src.auth import CallerIdentity
 from src.config import Settings
@@ -42,13 +49,30 @@ class ExportWorker:
         store: StateStore,
         warehouse: WarehouseExecutor,
         worker_id: str | None = None,
+        sync_sink: WarehouseSink | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.warehouse = warehouse
         self.governance = GovernanceService(settings, store)
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+        self.sync_sink = sync_sink
         Path(self.settings.export_dir).mkdir(parents=True, exist_ok=True)
+
+    def sync_once(
+        self,
+        *,
+        sink: WarehouseSink | None = None,
+        snapshot_path: str | Path | None = None,
+        watermark_iso: str | None = None,
+    ) -> tuple[DrainResult, SnapshotRebuildResult | None]:
+        """Drain ``stream:pending_sync`` to warehouse sink and rebuild the RO DuckDB snapshot."""
+        resolved_sink = sink or self.sync_sink or InMemoryWarehouseSink()
+        return self.store.sync_and_rebuild_snapshot(
+            sink=resolved_sink,
+            snapshot_path=snapshot_path or self.settings.snapshot_path,
+            watermark_iso=watermark_iso,
+        )
 
     async def process_job(self, job: dict[str, Any]) -> dict[str, Any]:
         if self.settings.warehouse_backend == "databricks":
@@ -223,9 +247,21 @@ class ExportWorker:
 
 def build_worker_from_env() -> ExportWorker:
     settings = Settings.from_env()
+    sync_sink: WarehouseSink | None = None
+    if settings.warehouse_sync_catalog and settings.warehouse_sync_schema:
+        sync_sink = DatabricksSQLWarehouseSink(
+            catalog=settings.warehouse_sync_catalog,
+            schema=settings.warehouse_sync_schema,
+            server_hostname=settings.databricks_host.replace("https://", ""),
+            http_path=f"/sql/1.0/warehouses/{settings.databricks_warehouse_id}",
+        )
     store = StateStore(
-        db_path=settings.state_db_path,
-        database_url=settings.database_url,
+        redis_url=settings.redis_url,
+        redis_password=settings.redis_password,
+        redis_ca_certs=settings.redis_ca_certs,
+        snapshot_path=settings.snapshot_path,
+        warehouse_sink=sync_sink,
+        environment=settings.environment,
         seed_defaults=settings.seed_default_policies,
         default_warehouse_max_concurrency=settings.warehouse_max_concurrency,
         default_per_caller_max_concurrency=settings.per_caller_max_concurrency,
@@ -236,17 +272,22 @@ def build_worker_from_env() -> ExportWorker:
         if settings.warehouse_backend == "databricks"
         else SyntheticUnityCatalogExecutor(store)
     )
-    return ExportWorker(settings=settings, store=store, warehouse=warehouse)
+    return ExportWorker(settings=settings, store=store, warehouse=warehouse, sync_sink=sync_sink)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Table Data API async export worker")
     parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
+    parser.add_argument("--sync-once", action="store_true", help="Drain pending warehouse sync stream and exit")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Idle poll interval in seconds")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     worker = build_worker_from_env()
+
+    if args.sync_once:
+        worker.sync_once()
+        return
 
     if args.once:
         asyncio.run(worker.run_once())

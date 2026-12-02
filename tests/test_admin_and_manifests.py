@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 import jsonschema
+import pytest
 import yaml
 from fastapi.testclient import TestClient
+from jsonschema import ValidationError
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -117,13 +120,13 @@ def test_admin_rbac_matrix(client: TestClient) -> None:
 
 
 def test_environment_guard_idempotency_and_audit_correlation(client: TestClient) -> None:
-    # Missing X-Target-Environment on mutating admin action -> 400
+    # Missing X-Target-Environment on mutating admin action -> 409 Conflict (platform_core.admin)
     r_missing = client.put(
         "/api/v1/admin/quotas",
         headers={"Authorization": "Bearer mock-api-steward"},
         json={"max_concurrent_queries": 6},
     )
-    assert r_missing.status_code == 400
+    assert r_missing.status_code == 409
 
     # Wrong X-Target-Environment -> 409 Conflict
     r_wrong = client.put(
@@ -177,47 +180,73 @@ def test_environment_guard_idempotency_and_audit_correlation(client: TestClient)
 
 
 def test_k8s_and_helm_manifests_validation() -> None:
-    # Validate Helm values against values.schema.json
+    # Duplicate k8s/ directory must be deleted
+    assert not (ROOT / "k8s").exists()
+
+    # Validate Helm wrapper Chart.yaml depends on platform-app
+    chart_meta = yaml.safe_load((ROOT / "charts" / "table-data-api" / "Chart.yaml").read_text(encoding="utf-8"))
+    deps = {d["name"]: d for d in chart_meta.get("dependencies", [])}
+    assert "platform-app" in deps
+
+    # Validate Helm values against strict values.schema.json
     schema = json.loads((ROOT / "charts" / "table-data-api" / "values.schema.json").read_text(encoding="utf-8"))
     values = yaml.safe_load((ROOT / "charts" / "table-data-api" / "values.yaml").read_text(encoding="utf-8"))
     jsonschema.validate(values, schema)
-    assert values["api"]["hpa"]["enabled"] is True
-    assert values["worker"]["hpa"]["enabled"] is True
-    assert values["networkPolicy"]["enabled"] is True
 
-    # Validate Helm Chart.yaml & templates exist
-    tpl_dir = ROOT / "charts" / "table-data-api" / "templates"
-    for expected in (
-        "deployment-api.yaml",
-        "deployment-worker.yaml",
-        "hpa-api.yaml",
-        "hpa-worker.yaml",
-        "pdb-api.yaml",
-        "pdb-worker.yaml",
-        "networkpolicy.yaml",
-        "service.yaml",
-    ):
-        content = (tpl_dir / expected).read_text(encoding="utf-8")
-        assert len(content) > 0
-        if expected.startswith("deployment-"):
-            assert "runAsNonRoot: true" in content
-            assert "allowPrivilegeEscalation: false" in content
+    app_vals = values["platform-app"]
+    assert app_vals["hpa"]["enabled"] is True
+    assert values["exportWorker"]["hpa"]["enabled"] is True
+    assert app_vals["networkPolicy"]["enabled"] is True
+    assert app_vals["redis"]["tls"]["enabled"] is True
+    assert app_vals["redis"]["auth"]["enabled"] is True
+    assert app_vals["redis"]["persistence"]["appendonly"] is True
+    assert app_vals["syncWorker"]["replicas"] == 1
 
-    # Validate k8s/*.yaml parse cleanly
-    k8s_files = list((ROOT / "k8s").glob("*.yaml"))
-    assert len(k8s_files) >= 5
-    for path in k8s_files:
-        docs = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
-        assert all(isinstance(d, dict) and "kind" in d for d in docs)
+    # Negative schema checks: mock auth in prod, root user, envFrom, syncWorker != 1, Redis AOF off
+    bad_mock = copy.deepcopy(values)
+    bad_mock["platform-app"]["environment"] = "production"
+    bad_mock["platform-app"]["auth"]["enableMockAuth"] = True
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_mock, schema)
 
-    # Validate CI workflow includes pytest, openapi compat, bandit, pip-audit blocking
+    bad_root = copy.deepcopy(values)
+    bad_root["platform-app"]["securityContext"]["runAsNonRoot"] = False
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_root, schema)
+
+    bad_env_from = copy.deepcopy(values)
+    bad_env_from["platform-app"]["envFrom"] = [{"secretRef": {"name": "all"}}]
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_env_from, schema)
+
+    bad_sync = copy.deepcopy(values)
+    bad_sync["platform-app"]["syncWorker"]["replicas"] = 2
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_sync, schema)
+
+    bad_redis = copy.deepcopy(values)
+    bad_redis["platform-app"]["redis"]["persistence"]["appendonly"] = False
+    with pytest.raises(ValidationError):
+        jsonschema.validate(bad_redis, schema)
+
+    # Validate thin wrapper template references platform-app for API, export worker, and sync-worker
+    platform_tpl = (ROOT / "charts" / "table-data-api" / "templates" / "platform.yaml").read_text(encoding="utf-8")
+    assert 'platform-app.deployment' in platform_tpl
+    assert 'platform-app.hpa' in platform_tpl
+    assert '"component" "api"' in platform_tpl
+    assert '"component" "worker"' in platform_tpl
+    assert '"component" "sync-worker"' in platform_tpl
+
+    # Validate CI & CD workflows reference data-platform-common reusable workflows and preserve OpenAPI compat
     ci_yaml = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    steps = ci_yaml["jobs"]["test-and-security"]["steps"]
-    runs = "\n".join(s.get("run", "") for s in steps)
-    assert "pytest" in runs
+    assert "reusable-python-ci.yml" in ci_yaml["jobs"]["python-ci"]["uses"]
+    openapi_steps = ci_yaml["jobs"]["openapi-and-helm"]["steps"]
+    runs = "\n".join(s.get("run", "") for s in openapi_steps)
     assert "check_openapi_compat.py" in runs
-    assert "bandit" in runs
-    assert "pip-audit" in runs
+
+    cd_yaml = yaml.safe_load((ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8"))
+    assert "reusable-helm-cd.yml" in cd_yaml["jobs"]["release"]["uses"]
+    assert cd_yaml["jobs"]["release"]["with"]["values-prefix"] == "platform-app."
 
 
 def test_health_endpoints_and_security_headers(client: TestClient) -> None:
@@ -226,6 +255,8 @@ def test_health_endpoints_and_security_headers(client: TestClient) -> None:
     assert r_live.json()["status"] == "ok"
     assert r_live.headers["X-Content-Type-Options"] == "nosniff"
     assert r_live.headers["X-Frame-Options"] == "DENY"
+    assert r_live.headers["Cache-Control"] == "no-store"
+    assert "Content-Security-Policy" in r_live.headers
 
     r_ready = client.get("/health/ready")
     assert r_ready.status_code == 200

@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from platform_core.redis_client import InMemoryRedisClient
+
 from src.config import Settings
 from src.main import create_app
 
@@ -24,10 +26,10 @@ def build_openapi_schema() -> dict:
         tenant_id="00000000-0000-0000-0000-000000000000",
         api_audience="api://table-data-api",
         entra_pkce_client_id="00000000-0000-0000-0000-000000000001",
-        state_db_path=":memory:",
+        snapshot_path="",
         seed_default_policies=False,
     )
-    app = create_app(settings=settings)
+    app = create_app(settings=settings, redis_client=InMemoryRedisClient())
     return app.openapi()
 
 

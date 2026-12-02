@@ -15,9 +15,10 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from fastapi.testclient import TestClient
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from platform_core.auth import EntraJWTValidator
+from platform_core.redis_client import InMemoryRedisClient
 
 from src.auth import CallerIdentity, EntraOBOAdapter
 from src.config import DEV_DEFAULT_CURSOR_SECRET, Settings
@@ -45,7 +46,7 @@ def _generate_rsa_jwk(kid: str) -> tuple[rsa.RSAPrivateKey, dict[str, Any]]:
 
 
 def _sign_jwt(priv: rsa.RSAPrivateKey, kid: str, claims: dict[str, Any]) -> str:
-    # Serialize private key via cryptography PEM for python-jose
+    # Serialize private key via cryptography PEM for PyJWT
     from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
 
     pem = priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode("utf-8")
@@ -93,7 +94,7 @@ def test_fail_closed_startup_validation() -> None:
 
 
 def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tuple[str, str]) -> None:
-    db_path, export_dir = tmp_db_and_exports
+    snapshot_path, export_dir = tmp_db_and_exports
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     audience = "api://table-data-api"
 
@@ -116,11 +117,11 @@ def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tu
         tenant_id=tenant_id,
         api_audience=audience,
         require_mfa_amr=True,
-        state_db_path=db_path,
+        snapshot_path=snapshot_path,
         export_dir=export_dir,
         cursor_signing_secret="prod-high-entropy-secret-987654321",
     )
-    app = create_app(settings=settings, token_validator=validator)
+    app = create_app(settings=settings, redis_client=InMemoryRedisClient(), token_validator=validator)
 
     now = int(time.time())
     base_claims = {
@@ -222,7 +223,7 @@ def test_rs256_jwks_kid_miss_refresh_and_claim_validation(tmp_db_and_exports: tu
 
 
 def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_exports):
-    db_path, export_dir = tmp_db_and_exports
+    snapshot_path, export_dir = tmp_db_and_exports
     tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     audience = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     issuer = f"https://login.microsoftonline.com/{tenant}/v2.0"
@@ -231,12 +232,12 @@ def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_expor
     settings = Settings(
         environment="staging", tenant_id=tenant, api_audience=audience,
         required_auth_context="c1", required_admin_auth_context="c2",
-        allowed_origins=["https://browser.example.test"], state_db_path=db_path, export_dir=export_dir,
+        allowed_origins=["https://browser.example.test"], snapshot_path=snapshot_path, export_dir=export_dir,
         cursor_signing_secret="staging-fixture-secret-for-testing-only",
     )
     validator = EntraJWTValidator(tenant_id=tenant, allowed_audiences=(audience,),
                                  http_client=httpx.AsyncClient(transport=jwks))
-    app = create_app(settings=settings, token_validator=validator)
+    app = create_app(settings=settings, redis_client=InMemoryRedisClient(), token_validator=validator)
 
     def request(client, endpoint, scope, *, auth_context=None, roles=None):
         claims = {
@@ -273,15 +274,15 @@ def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_expor
 
 
 def test_mfa_enforcement_in_dev_mode(tmp_db_and_exports: tuple[str, str]) -> None:
-    db_path, export_dir = tmp_db_and_exports
+    snapshot_path, export_dir = tmp_db_and_exports
     settings = Settings(
         environment="development",
         enable_mock_auth=True,
         require_mfa_amr=True,
-        state_db_path=db_path,
+        snapshot_path=snapshot_path,
         export_dir=export_dir,
     )
-    app = create_app(settings=settings)
+    app = create_app(settings=settings, redis_client=InMemoryRedisClient())
     with TestClient(app) as c:
         r_no_mfa = c.get("/api/v1/tables", headers={"Authorization": "Bearer mock-human-no-mfa"})
         assert r_no_mfa.status_code == 403
@@ -291,7 +292,7 @@ def test_mfa_enforcement_in_dev_mode(tmp_db_and_exports: tuple[str, str]) -> Non
 
 def test_entra_obo_exchange_and_databricks_statement_executor(tmp_db_and_exports: tuple[str, str]) -> None:
     async def _run() -> None:
-        db_path, export_dir = tmp_db_and_exports
+        snapshot_path, export_dir = tmp_db_and_exports
         captured: dict[str, Any] = {}
 
         def entra_handler(request: httpx.Request) -> httpx.Response:
@@ -324,7 +325,7 @@ def test_entra_obo_exchange_and_databricks_statement_executor(tmp_db_and_exports
             warehouse_backend="databricks",
             databricks_host="https://adb-12345.azuredatabricks.net",
             databricks_warehouse_id="wh-001",
-            state_db_path=db_path,
+            snapshot_path=snapshot_path,
             export_dir=export_dir,
         )
 

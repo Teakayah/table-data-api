@@ -1,4 +1,4 @@
-# Multi-stage non-root image supporting both API server and async export worker
+# Multi-stage non-root image supporting API server, export worker, and platform sync worker
 FROM python:3.11-slim AS builder
 
 WORKDIR /build
@@ -7,8 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY requirements.txt .
 COPY --from=platform_common /packages/platform-core ./platform-core
+COPY --from=platform_common /constraints/platform-constraints.txt ./platform-constraints.txt
 RUN pip install --upgrade pip && \
-    pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt ./platform-core
+    pip wheel --no-cache-dir --wheel-dir /wheels -c ./platform-constraints.txt -r requirements.txt ./platform-core
 
 FROM python:3.11-slim AS runtime
 
@@ -19,8 +20,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --gid 10001 appgroup && \
     useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser && \
-    mkdir -p /app/data/exports && \
-    chown -R appuser:appgroup /app
+    mkdir -p /app/data/exports /var/data/snapshots && \
+    chown -R appuser:appgroup /app /var/data/snapshots
 
 COPY --from=builder /wheels /wheels
 COPY requirements.txt .
@@ -36,5 +37,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
 
-# Override CMD with ["python", "-m", "src.worker"] to run the export worker
+# Override CMD with ["python", "-m", "src.worker"] for export worker or ["--sync-once"] for sync worker
 CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]

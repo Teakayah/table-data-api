@@ -14,23 +14,15 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, status
-from platform_core.auth import AuthError, EntraJWTValidator, IdentityProviderUnavailable
+from platform_core.auth import ROLES, AuthError, EntraJWTValidator, IdentityProviderUnavailable
+from platform_core.http_client import create_async_client
 
 from src.config import Settings
 from src.store import StateStore
 
 logger = logging.getLogger("table_data_api.auth")
 
-ALL_ADMIN_ROLES = frozenset(
-    {
-        "operations_viewer",
-        "service_operator",
-        "brand_administrator",
-        "access_approver",
-        "api_steward",
-        "admin",
-    }
-)
+ALL_ADMIN_ROLES = ROLES
 
 READER_ADMIN_ROLES = ALL_ADMIN_ROLES
 OPERATOR_ROLES = frozenset({"service_operator", "admin"})
@@ -130,7 +122,7 @@ class EntraOBOAdapter:
                 }
 
             owns_client = self._http_client is None
-            client = self._http_client or httpx.AsyncClient(timeout=10.0)
+            client = self._http_client or create_async_client(timeout=10.0)
             try:
                 resp = await client.post(token_url, data=form_data)
                 if resp.status_code != 200:

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import os
-import uuid
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from platform_core.auth import EntraJWTValidator
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from platform_core.middleware import (
+    CorrelationIDMiddleware,
+    SecurityHeadersMiddleware,
+    build_cors_origins,
+)
+from platform_core.redis_client import RedisClient
+from platform_core.sync_worker import WarehouseSink
 
 from src.auth import Authenticator, EntraOBOAdapter
 from src.config import Settings
@@ -26,26 +31,13 @@ from src.warehouse import (
 )
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Attach baseline HTTP security headers and propagate X-Correlation-ID."""
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        correlation_id = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
-        request.state.correlation_id = correlation_id
-        response = await call_next(request)
-        response.headers["X-Correlation-ID"] = correlation_id
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
-
-
 def create_app(
     *,
     settings: Settings | None = None,
     store: StateStore | None = None,
+    redis_client: RedisClient | None = None,
+    snapshot_path: str | Path | None = None,
+    warehouse_sink: WarehouseSink | None = None,
     warehouse: WarehouseExecutor | None = None,
     token_validator: EntraJWTValidator | None = None,
     obo_adapter: EntraOBOAdapter | None = None,
@@ -55,8 +47,13 @@ def create_app(
     cfg.validate_startup()
 
     state_store = store or StateStore(
-        db_path=cfg.state_db_path,
-        database_url=cfg.database_url,
+        redis_client=redis_client,
+        redis_url=cfg.redis_url,
+        redis_password=cfg.redis_password,
+        redis_ca_certs=cfg.redis_ca_certs,
+        snapshot_path=snapshot_path if snapshot_path is not None else cfg.snapshot_path,
+        warehouse_sink=warehouse_sink,
+        environment=cfg.environment,
         seed_defaults=cfg.seed_default_policies,
         default_warehouse_max_concurrency=cfg.warehouse_max_concurrency,
         default_per_caller_max_concurrency=cfg.per_caller_max_concurrency,
@@ -101,6 +98,7 @@ def create_app(
 
     app.state.settings = cfg
     app.state.store = state_store
+    app.state.idempotency_guard = state_store.idempotency_guard
     app.state.warehouse = wh
     app.state.obo_adapter = obo
     app.state.authenticator = authenticator
@@ -108,10 +106,12 @@ def create_app(
     app.state.export_service = export_service
 
     app.add_middleware(SecurityHeadersMiddleware)
-    if cfg.allowed_origins:
+    app.add_middleware(CorrelationIDMiddleware)
+    cors_origins = cfg.allowed_origins if cfg.allowed_origins else build_cors_origins()
+    if cors_origins:
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=cfg.allowed_origins,
+            allow_origins=cors_origins,
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
             allow_headers=[

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from platform_core.admin import AuditEvent, ServiceStatus, validate_target_environment
 from pydantic import BaseModel, Field
 
 from src.auth import (
@@ -25,31 +24,12 @@ router = APIRouter(tags=["Management & Onboarding"])
 # ------------------------------------------------------------------
 # Pydantic Schemas
 # ------------------------------------------------------------------
-class ServiceStatusResponse(BaseModel):
-    service: str
-    environment: str
-    version: str
-    git_sha: str
-    status: Literal["healthy", "degraded", "unavailable"]
-    checked_at: str
-    last_successful_sync_at: str | None = None
-    last_failure: str | None = None
-    metrics: dict[str, Any] = Field(default_factory=dict)
-    diagnostics_url: str
+class ServiceStatusResponse(ServiceStatus):
+    pass
 
 
-class AuditEventResponse(BaseModel):
-    event_id: str
-    correlation_id: str
-    service: str
-    environment: str
-    actor_email: str
-    actor_role: str
-    action: str
-    resource: str
-    outcome: str
-    created_at: str
-    details: dict[str, Any] = Field(default_factory=dict)
+class AuditEventResponse(AuditEvent):
+    pass
 
 
 class DatasetPolicyCreateRequest(BaseModel):
@@ -225,24 +205,44 @@ def _enforce_target_environment(
     request: Request,
     *,
     required: bool,
-) -> None:
+) -> str:
     settings = request.app.state.settings
-    target_env = request.headers.get("X-Target-Environment")
-    if required and (not target_env or not target_env.strip()):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="X-Target-Environment header is required on mutating admin actions",
-        )
-    if target_env and target_env.strip().lower() != settings.environment.lower():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Target environment '{target_env}' does not match service environment '{settings.environment}'",
-        )
+    return validate_target_environment(
+        request.headers.get("X-Target-Environment"),
+        expected_env=settings.environment,
+        required=required,
+    )
 
 
-def _request_hash(payload: Any) -> str:
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+def _run_idempotent(
+    request: Request,
+    response: Response,
+    *,
+    actor_oid: str,
+    action: str,
+    idempotency_key: str | None,
+    payload: Any,
+    operation: Any,
+) -> Any:
+    guard = request.app.state.store.idempotency_guard
+    executed = False
+
+    def _wrapped() -> tuple[int, Any]:
+        nonlocal executed
+        executed = True
+        return operation()
+
+    result = guard.execute(
+        _wrapped,
+        actor=actor_oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+    )
+    if idempotency_key and not executed:
+        response.status_code = result["status_code"]
+        response.headers["X-Idempotency-Replayed"] = "true"
+    return result["body"]
 
 
 # ------------------------------------------------------------------
@@ -404,39 +404,39 @@ async def admin_create_dataset(
     store = request.app.state.store
     governance = request.app.state.governance
     action = "POST:/api/v1/admin/datasets"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.status_code = cached["status_code"]
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return DatasetPolicyResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        resolved = body.resolved_fields()
+        dataset_id = f"{resolved['catalog_name']}.{resolved['schema_name']}.{resolved['table_name']}"
+        created = store.upsert_dataset_policy(
+            {
+                **resolved,
+                "dataset_id": dataset_id,
+                "updated_by": caller.email,
+            }
+        )
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.dataset.upsert",
+            resource=dataset_id,
+            table_full_name=dataset_id,
+            outcome="success",
+            details={"approval_status": created["approval_status"], "classification": created["classification"]},
+        )
+        return status.HTTP_201_CREATED, created
 
-    resolved = body.resolved_fields()
-    dataset_id = f"{resolved['catalog_name']}.{resolved['schema_name']}.{resolved['table_name']}"
-    created = store.upsert_dataset_policy(
-        {
-            **resolved,
-            "dataset_id": dataset_id,
-            "updated_by": caller.email,
-        }
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_201_CREATED, created)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.dataset.upsert",
-        resource=dataset_id,
-        table_full_name=dataset_id,
-        outcome="success",
-        details={"approval_status": created["approval_status"], "classification": created["classification"]},
-    )
-    return DatasetPolicyResponse(**created)
+    return DatasetPolicyResponse(**result)
 
 
 @router.put(
@@ -458,40 +458,41 @@ async def admin_upsert_dataset_put(
     resolved = body.resolved_fields()
     dataset_id = f"{resolved['catalog_name']}.{resolved['schema_name']}.{resolved['table_name']}"
     action = f"PUT:/api/v1/admin/datasets:{dataset_id}"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return DatasetPolicyResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        existing = store.get_dataset_policy(dataset_id) or {}
+        if not resolved["allowed_columns"] and existing.get("allowed_columns"):
+            resolved["allowed_columns"] = existing["allowed_columns"]
+        updated = store.upsert_dataset_policy(
+            {
+                **existing,
+                **resolved,
+                "dataset_id": dataset_id,
+                "updated_by": caller.email,
+            }
+        )
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.dataset.update",
+            resource=dataset_id,
+            table_full_name=dataset_id,
+            outcome="success",
+            details={"approval_status": updated["approval_status"]},
+        )
+        return status.HTTP_200_OK, updated
 
-    existing = store.get_dataset_policy(dataset_id) or {}
-    if not resolved["allowed_columns"] and existing.get("allowed_columns"):
-        resolved["allowed_columns"] = existing["allowed_columns"]
-    updated = store.upsert_dataset_policy(
-        {
-            **existing,
-            **resolved,
-            "dataset_id": dataset_id,
-            "updated_by": caller.email,
-        }
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, updated)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.dataset.update",
-        resource=dataset_id,
-        table_full_name=dataset_id,
-        outcome="success",
-        details={"approval_status": updated["approval_status"]},
-    )
-    return DatasetPolicyResponse(**updated)
+    return DatasetPolicyResponse(**result)
 
 
 @router.put(
@@ -512,37 +513,36 @@ async def admin_update_dataset(
     store = request.app.state.store
     governance = request.app.state.governance
     action = f"PUT:/api/v1/admin/datasets/{dataset_id}"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return DatasetPolicyResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        existing = store.get_dataset_policy(dataset_id)
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
+        updates = {k: v for k, v in payload.items() if v is not None}
+        merged = {**existing, **updates, "updated_by": caller.email}
+        updated = store.upsert_dataset_policy(merged)
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.dataset.update",
+            resource=dataset_id,
+            table_full_name=dataset_id,
+            outcome="success",
+            details={"approval_status": updated["approval_status"]},
+        )
+        return status.HTTP_200_OK, updated
 
-    existing = store.get_dataset_policy(dataset_id)
-    if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
-
-    updates = {k: v for k, v in body.model_dump(mode="json").items() if v is not None}
-    merged = {**existing, **updates, "updated_by": caller.email}
-    updated = store.upsert_dataset_policy(merged)
-
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, updated)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.dataset.update",
-        resource=dataset_id,
-        table_full_name=dataset_id,
-        outcome="success",
-        details={"approval_status": updated["approval_status"]},
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return DatasetPolicyResponse(**updated)
+    return DatasetPolicyResponse(**result)
 
 
 @router.get(
@@ -578,33 +578,33 @@ async def admin_create_workload(
     store = request.app.state.store
     governance = request.app.state.governance
     action = "POST:/api/v1/admin/workloads"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.status_code = cached["status_code"]
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return WorkloadResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        wl_data = dict(payload)
+        if not wl_data.get("name"):
+            wl_data["name"] = body.uc_principal or body.entra_app_id
+        created = store.upsert_workload({**wl_data, "created_by": caller.email})
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.workload.create",
+            resource=created["workload_id"],
+            outcome="success",
+            details={"entra_app_id": created["entra_app_id"], "uc_principal": created["uc_principal"]},
+        )
+        return status.HTTP_201_CREATED, created
 
-    wl_data = body.model_dump(mode="json")
-    if not wl_data.get("name"):
-        wl_data["name"] = body.uc_principal or body.entra_app_id
-    created = store.upsert_workload({**wl_data, "created_by": caller.email})
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_201_CREATED, created)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.workload.create",
-        resource=created["workload_id"],
-        outcome="success",
-        details={"entra_app_id": created["entra_app_id"], "uc_principal": created["uc_principal"]},
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return WorkloadResponse(**created)
+    return WorkloadResponse(**result)
 
 
 @router.put(
@@ -624,40 +624,41 @@ async def admin_update_workload_by_body(
     store = request.app.state.store
     governance = request.app.state.governance
     action = "PUT:/api/v1/admin/workloads"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return WorkloadResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        existing = None
+        if body.workload_id:
+            existing = store.get_workload(body.workload_id)
+        if existing is None and body.entra_app_id:
+            existing = store.get_workload_by_app_id(body.entra_app_id)
+        if existing is None:
+            if not body.entra_app_id or not body.uc_principal:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
+            existing = {"created_by": caller.email, "name": body.name or body.uc_principal}
 
-    existing = None
-    if body.workload_id:
-        existing = store.get_workload(body.workload_id)
-    if existing is None and body.entra_app_id:
-        existing = store.get_workload_by_app_id(body.entra_app_id)
-    if existing is None:
-        if not body.entra_app_id or not body.uc_principal:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-        existing = {"created_by": caller.email, "name": body.name or body.uc_principal}
+        updates = {k: v for k, v in payload.items() if v is not None}
+        updated = store.upsert_workload({**existing, **updates})
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.workload.update",
+            resource=updated["workload_id"],
+            outcome="success",
+            details={"status": updated["status"]},
+        )
+        return status.HTTP_200_OK, updated
 
-    updates = {k: v for k, v in body.model_dump(mode="json").items() if v is not None}
-    updated = store.upsert_workload({**existing, **updates})
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, updated)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.workload.update",
-        resource=updated["workload_id"],
-        outcome="success",
-        details={"status": updated["status"]},
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return WorkloadResponse(**updated)
+    return WorkloadResponse(**result)
 
 
 @router.put(
@@ -678,34 +679,34 @@ async def admin_update_workload(
     store = request.app.state.store
     governance = request.app.state.governance
     action = f"PUT:/api/v1/admin/workloads/{workload_id}"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return WorkloadResponse(**cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        existing = store.get_workload(workload_id)
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
+        updates = {k: v for k, v in payload.items() if v is not None}
+        updated = store.upsert_workload({**existing, **updates})
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.workload.update",
+            resource=workload_id,
+            outcome="success",
+            details={"status": updated["status"]},
+        )
+        return status.HTTP_200_OK, updated
 
-    existing = store.get_workload(workload_id)
-    if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-
-    updates = {k: v for k, v in body.model_dump(mode="json").items() if v is not None}
-    updated = store.upsert_workload({**existing, **updates})
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, updated)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.workload.update",
-        resource=workload_id,
-        outcome="success",
-        details={"status": updated["status"]},
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return WorkloadResponse(**updated)
+    return WorkloadResponse(**result)
 
 
 @router.delete(
@@ -724,30 +725,31 @@ async def admin_delete_workload(
     store = request.app.state.store
     governance = request.app.state.governance
     action = f"DELETE:/api/v1/admin/workloads/{workload_id}"
-    req_hash = _request_hash({"workload_id": workload_id})
+    payload = {"workload_id": workload_id}
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return cached["response"]
+    def _op() -> tuple[int, dict[str, Any]]:
+        deleted = store.delete_workload(workload_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
+        res = {"deleted": True, "workload_id": workload_id}
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.workload.delete",
+            resource=workload_id,
+            outcome="success",
+        )
+        return status.HTTP_200_OK, res
 
-    deleted = store.delete_workload(workload_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-
-    result = {"deleted": True, "workload_id": workload_id}
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, result)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.workload.delete",
-        resource=workload_id,
-        outcome="success",
+    return _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return result
 
 
 def _quota_response(raw: dict[str, Any]) -> QuotaConfigResponse:
@@ -792,41 +794,42 @@ async def admin_update_quotas(
     store = request.app.state.store
     governance = request.app.state.governance
     action = "PUT:/api/v1/admin/quotas"
-    req_hash = _request_hash(body.model_dump(mode="json"))
+    payload = body.model_dump(mode="json")
 
-    if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
-            if cached["request_hash"] != req_hash:
-                raise HTTPException(status_code=409, detail="Idempotency-Key payload mismatch")
-            response.headers["X-Idempotency-Replayed"] = "true"
-            return _quota_response(cached["response"])
+    def _op() -> tuple[int, dict[str, Any]]:
+        raw_updates = {k: v for k, v in payload.items() if v is not None and k != "scope"}
+        alias_map = {
+            "max_concurrent_queries_per_caller": "max_concurrent_queries",
+            "max_concurrent_exports_per_caller": "max_concurrent_exports",
+            "default_query_timeout_seconds": "query_timeout_seconds",
+        }
+        updates: dict[str, Any] = {}
+        for k, v in raw_updates.items():
+            canonical_k = alias_map.get(k, k)
+            if canonical_k not in updates or k == canonical_k:
+                updates[canonical_k] = v
 
-    raw_updates = {k: v for k, v in body.model_dump(mode="json").items() if v is not None and k != "scope"}
-    alias_map = {
-        "max_concurrent_queries_per_caller": "max_concurrent_queries",
-        "max_concurrent_exports_per_caller": "max_concurrent_exports",
-        "default_query_timeout_seconds": "query_timeout_seconds",
-    }
-    updates: dict[str, Any] = {}
-    for k, v in raw_updates.items():
-        canonical_k = alias_map.get(k, k)
-        if canonical_k not in updates or k == canonical_k:
-            updates[canonical_k] = v
+        updated = store.update_quotas(updates, updated_by=caller.email, scope=body.scope)
+        governance.record_audit(
+            correlation_id=cid,
+            caller=caller,
+            action="admin.quotas.update",
+            resource=body.scope,
+            outcome="success",
+            details=updates,
+        )
+        return status.HTTP_200_OK, updated
 
-    updated = store.update_quotas(updates, updated_by=caller.email, scope=body.scope)
-    if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, updated)
-
-    governance.record_audit(
-        correlation_id=cid,
-        caller=caller,
-        action="admin.quotas.update",
-        resource=body.scope,
-        outcome="success",
-        details=updates,
+    result = _run_idempotent(
+        request,
+        response,
+        actor_oid=caller.oid,
+        action=action,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        operation=_op,
     )
-    return _quota_response(updated)
+    return _quota_response(result)
 
 
 @router.get(
@@ -861,13 +864,18 @@ async def admin_cancel_export(
     store = request.app.state.store
     export_service = request.app.state.export_service
     action = f"POST:/api/v1/admin/exports/{job_id}/cancel"
-    req_hash = _request_hash({"job_id": job_id})
+    payload = {"job_id": job_id}
 
     if idempotency_key:
-        cached = store.get_idempotency_record(idempotency_key, caller.oid, action)
-        if cached:
+        cached = store.idempotency_guard.check(
+            actor=caller.oid,
+            action=action,
+            idempotency_key=idempotency_key,
+            payload=payload,
+        )
+        if cached is not None:
             response.headers["X-Idempotency-Replayed"] = "true"
-            return cached["response"]
+            return cached["body"]
 
     result = await export_service.cancel_job(
         caller,
@@ -876,7 +884,14 @@ async def admin_cancel_export(
         admin_override=True,
     )
     if idempotency_key:
-        store.save_idempotency_record(idempotency_key, caller.oid, action, req_hash, status.HTTP_200_OK, result)
+        store.idempotency_guard.record(
+            actor=caller.oid,
+            action=action,
+            idempotency_key=idempotency_key,
+            payload=payload,
+            status_code=status.HTTP_200_OK,
+            body=result,
+        )
     return result
 
 

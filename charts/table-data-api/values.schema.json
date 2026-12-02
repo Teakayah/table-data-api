@@ -1,68 +1,164 @@
 {
-  "$schema": "https://json-schema.org/draft-07/schema#",
-  "title": "Table Data API Helm Values",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Table Data API Helm Wrapper Values Schema",
   "type": "object",
-  "required": ["image", "environment", "api", "worker", "service"],
+  "required": ["platform-app", "exportWorker"],
+  "not": {
+    "required": ["envFrom"]
+  },
   "properties": {
-    "environment": {
-      "type": "string",
-      "enum": ["development", "staging", "production"]
-    },
-    "warehouseBackend": {
-      "type": "string",
-      "enum": ["synthetic", "databricks"]
-    },
-    "requireMfaAmr": {
-      "type": "boolean"
-    },
-    "image": {
+    "platform-app": {
       "type": "object",
-      "required": ["repository", "tag"],
+      "required": ["environment", "securityContext", "auth", "redis", "hpa", "syncWorker"],
+      "not": {
+        "required": ["envFrom"]
+      },
       "properties": {
-        "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string", "minLength": 1 },
-        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
-      }
-    },
-    "api": {
-      "type": "object",
-      "required": ["replicaCount", "port"],
-      "properties": {
-        "replicaCount": { "type": "integer", "minimum": 1 },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "environment": {
+          "type": "string",
+          "enum": ["development", "staging", "production"]
+        },
+        "auth": {
+          "type": "object",
+          "required": ["enableMockAuth"],
+          "properties": {
+            "enableMockAuth": { "type": "boolean" },
+            "tenantId": { "type": "string" },
+            "clientId": { "type": "string" },
+            "apiAudience": { "type": "string" }
+          }
+        },
+        "securityContext": {
+          "type": "object",
+          "required": [
+            "runAsNonRoot",
+            "runAsUser",
+            "allowPrivilegeEscalation",
+            "readOnlyRootFilesystem"
+          ],
+          "properties": {
+            "runAsNonRoot": { "const": true },
+            "runAsUser": { "type": "integer", "minimum": 1000 },
+            "runAsGroup": { "type": "integer", "minimum": 1000 },
+            "fsGroup": { "type": "integer", "minimum": 1000 },
+            "allowPrivilegeEscalation": { "const": false },
+            "readOnlyRootFilesystem": { "const": true },
+            "capabilities": {
+              "type": "object",
+              "required": ["drop"],
+              "properties": {
+                "drop": {
+                  "type": "array",
+                  "contains": { "const": "ALL" }
+                }
+              }
+            }
+          }
+        },
         "hpa": {
           "type": "object",
+          "required": ["enabled", "minReplicas", "maxReplicas"],
           "properties": {
             "enabled": { "type": "boolean" },
             "minReplicas": { "type": "integer", "minimum": 1 },
-            "maxReplicas": { "type": "integer", "minimum": 1 }
+            "maxReplicas": { "type": "integer", "minimum": 1 },
+            "targetCPUUtilizationPercentage": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        },
+        "redis": {
+          "type": "object",
+          "required": ["urlSecret", "tls", "auth", "persistence"],
+          "properties": {
+            "urlSecret": {
+              "type": "object",
+              "required": ["name", "key"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "key": { "type": "string", "minLength": 1 }
+              }
+            },
+            "tls": {
+              "type": "object",
+              "required": ["enabled"],
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            },
+            "auth": {
+              "type": "object",
+              "required": ["enabled", "existingSecret", "existingSecretKey"],
+              "properties": {
+                "enabled": { "const": true },
+                "existingSecret": { "type": "string", "minLength": 1 },
+                "existingSecretKey": { "type": "string", "minLength": 1 }
+              }
+            },
+            "persistence": {
+              "type": "object",
+              "required": ["appendonly"],
+              "properties": {
+                "appendonly": { "const": true },
+                "size": { "type": "string" }
+              }
+            }
+          }
+        },
+        "syncWorker": {
+          "type": "object",
+          "required": ["replicas"],
+          "not": {
+            "required": ["envFrom"]
+          },
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "replicas": { "type": "integer", "const": 1 }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "environment": { "enum": ["staging", "production"] }
+            },
+            "required": ["environment"]
+          },
+          "then": {
+            "properties": {
+              "auth": {
+                "properties": {
+                  "enableMockAuth": { "const": false }
+                }
+              },
+              "redis": {
+                "properties": {
+                  "tls": {
+                    "properties": {
+                      "enabled": { "const": true }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
-    "worker": {
+    "exportWorker": {
       "type": "object",
-      "required": ["replicaCount"],
+      "required": ["replicas", "hpa"],
       "properties": {
-        "replicaCount": { "type": "integer", "minimum": 1 },
+        "replicas": { "type": "integer", "minimum": 1 },
         "pollIntervalSeconds": { "type": "number", "minimum": 0.1 },
         "hpa": {
           "type": "object",
+          "required": ["enabled", "minReplicas", "maxReplicas"],
           "properties": {
             "enabled": { "type": "boolean" },
             "minReplicas": { "type": "integer", "minimum": 1 },
-            "maxReplicas": { "type": "integer", "minimum": 1 }
+            "maxReplicas": { "type": "integer", "minimum": 1 },
+            "targetCPUUtilizationPercentage": { "type": "integer", "minimum": 1, "maximum": 100 }
           }
-        }
-      }
-    },
-    "networkPolicy": {
-      "type": "object",
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "allowedIngressCidrs": {
-          "type": "array",
-          "items": { "type": "string" }
         }
       }
     }

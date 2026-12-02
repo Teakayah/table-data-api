@@ -1,0 +1,28 @@
+{{- $app := index .Subcharts "platform-app" -}}
+{{- $api := merge (dict "component" "api" "livenessPath" "/health/live" "readinessPath" "/health/ready") $app -}}
+{{ include "platform-app.serviceaccount" $app }}
+---
+{{ include "platform-app.configmap" $app }}
+---
+{{ include "platform-app.pvc" $app }}
+---
+{{ include "platform-app.deployment" $api }}
+---
+{{ include "platform-app.service" $api }}
+---
+{{ include "platform-app.hpa" $api }}
+---
+{{ include "platform-app.pdb" $app }}
+---
+{{ include "platform-app.networkpolicy" $app }}
+---
+{{ include "platform-app.ingress" $api }}
+---
+{{- $workerValues := merge (dict "replicas" .Values.exportWorker.replicas "hpa" .Values.exportWorker.hpa "resources" .Values.exportWorker.resources) $app.Values -}}
+{{- $worker := merge (dict "component" "worker" "command" (list "python" "-m" "src.worker" "--poll-interval" (printf "%v" .Values.exportWorker.pollIntervalSeconds)) "Values" $workerValues) $app -}}
+{{ include "platform-app.deployment" $worker }}
+---
+{{ include "platform-app.hpa" $worker }}
+---
+{{- $syncWorker := merge (dict "component" "sync-worker" "command" (list "python" "-m" "src.worker" "--sync-once")) $app -}}
+{{ include "platform-app.deployment" $syncWorker }}

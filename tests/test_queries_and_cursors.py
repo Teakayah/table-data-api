@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from fastapi.testclient import TestClient
+from platform_core.redis_client import InMemoryRedisClient
 
 from src.config import Settings
 from src.cursors import CursorPayload, compute_query_fingerprint, encode_cursor
@@ -182,9 +183,12 @@ def test_filter_operators_and_sql_injection_rejection(client: TestClient) -> Non
     assert r_val_sqli.json()["row_count"] == 0
 
 
-def test_signed_cursor_tampering_expiry_ownership_and_cross_replica(dev_settings: Settings) -> None:
-    app_a = create_app(settings=dev_settings)
-    app_b = create_app(settings=dev_settings)
+def test_signed_cursor_tampering_expiry_ownership_and_cross_replica(
+    dev_settings: Settings,
+    redis_client: InMemoryRedisClient,
+) -> None:
+    app_a = create_app(settings=dev_settings, redis_client=redis_client)
+    app_b = create_app(settings=dev_settings, redis_client=redis_client)
 
     query_body = {
         "columns": ["transaction_id", "department", "amount"],

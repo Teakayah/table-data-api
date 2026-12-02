@@ -12,18 +12,22 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from platform_core.redis_client import InMemoryRedisClient
 
 from src.config import Settings
 from src.main import create_app
-from src.store import StateStore, utc_iso, utc_now
+from src.store import EXPORT_QUEUE_KEY, StateStore, utc_iso, utc_now
 from src.warehouse import SyntheticUnityCatalogExecutor
 from tests.conftest import build_worker_for_settings
 
 
-def test_cross_replica_export_jsonl_csv_and_idempotency(dev_settings: Settings) -> None:
-    app_a = create_app(settings=dev_settings)
-    app_b = create_app(settings=dev_settings)
-    worker = build_worker_for_settings(dev_settings)
+def test_cross_replica_export_jsonl_csv_and_idempotency(
+    dev_settings: Settings,
+    redis_client: InMemoryRedisClient,
+) -> None:
+    app_a = create_app(settings=dev_settings, redis_client=redis_client)
+    app_b = create_app(settings=dev_settings, redis_client=redis_client)
+    worker = build_worker_for_settings(dev_settings, redis_client=redis_client)
 
     with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
         # 1. Create JSONL export on Replica A with Idempotency-Key
@@ -98,9 +102,12 @@ def test_cross_replica_export_jsonl_csv_and_idempotency(dev_settings: Settings) 
         assert len(parsed_csv) == len(lines)
 
 
-def test_export_ownership_and_post_creation_grant_revocation(dev_settings: Settings) -> None:
-    app = create_app(settings=dev_settings)
-    worker = build_worker_for_settings(dev_settings)
+def test_export_ownership_and_post_creation_grant_revocation(
+    dev_settings: Settings,
+    redis_client: InMemoryRedisClient,
+) -> None:
+    app = create_app(settings=dev_settings, redis_client=redis_client)
+    worker = build_worker_for_settings(dev_settings, redis_client=redis_client)
 
     with TestClient(app) as client:
         # Export disabled dataset -> 403
@@ -154,9 +161,12 @@ def test_export_ownership_and_post_creation_grant_revocation(dev_settings: Setti
         )
 
 
-def test_export_cancellation_timeout_recovery_and_ttl_cleanup(dev_settings: Settings) -> None:
-    app = create_app(settings=dev_settings)
-    worker = build_worker_for_settings(dev_settings)
+def test_export_cancellation_timeout_recovery_and_ttl_cleanup(
+    dev_settings: Settings,
+    redis_client: InMemoryRedisClient,
+) -> None:
+    app = create_app(settings=dev_settings, redis_client=redis_client)
+    worker = build_worker_for_settings(dev_settings, redis_client=redis_client)
 
     with TestClient(app) as client:
         # 1. Caller cancels queued job
@@ -180,12 +190,10 @@ def test_export_cancellation_timeout_recovery_and_ttl_cleanup(dev_settings: Sett
             json={"catalog": "prod_catalog", "schema": "finance", "table": "gl_transactions", "format": "jsonl"},
         )
         job_timeout = r_t.json()["job_id"]
+        # Pop from queue so worker doesn't consume it before timeout recovery test, and mark stale running
+        redis_client.lpop(EXPORT_QUEUE_KEY)
         old_ts = utc_iso(utc_now() - timedelta(seconds=600))
-        with app.state.store.transaction(immediate=True) as conn:
-            conn.execute(
-                "UPDATE export_jobs SET status = 'running', started_at = ? WHERE job_id = ?",
-                (old_ts, job_timeout),
-            )
+        app.state.store.update_export_job(job_timeout, status="running", started_at=old_ts)
         recovered = app.state.store.recover_timed_out_exports(timeout_seconds=30)
         assert job_timeout in recovered
         assert app.state.store.get_export_job(job_timeout)["status"] == "failed"
@@ -213,18 +221,21 @@ def test_export_cancellation_timeout_recovery_and_ttl_cleanup(dev_settings: Sett
         assert r_gone.status_code == 410
 
 
-def test_concurrent_export_and_query_quota_backpressure_and_timeout(tmp_db_and_exports: tuple[str, str]) -> None:
-    db_path, export_dir = tmp_db_and_exports
+def test_concurrent_export_and_query_quota_backpressure_and_timeout(
+    tmp_db_and_exports: tuple[str, str],
+    redis_client: InMemoryRedisClient,
+) -> None:
+    snapshot_path, export_dir = tmp_db_and_exports
     settings = Settings(
         environment="development",
         enable_mock_auth=True,
-        state_db_path=db_path,
+        snapshot_path=snapshot_path,
         export_dir=export_dir,
         warehouse_max_concurrency=2,
         per_caller_max_concurrency=2,
         query_timeout_seconds=1,
     )
-    app = create_app(settings=settings)
+    app = create_app(settings=settings, redis_client=redis_client)
     store = app.state.store
 
     with TestClient(app) as client:
@@ -267,7 +278,7 @@ def test_concurrent_export_and_query_quota_backpressure_and_timeout(tmp_db_and_e
         store.release_execution_slot(exec2)
 
     # 4. Warehouse query timeout -> 504
-    slow_store = StateStore(db_path=db_path, seed_defaults=False)
+    slow_store = StateStore(redis_client=redis_client, snapshot_path=snapshot_path, seed_defaults=False)
     slow_wh = SyntheticUnityCatalogExecutor(slow_store, simulated_delay_seconds=5.0)
     slow_app = create_app(settings=settings, store=slow_store, warehouse=slow_wh)
     with TestClient(slow_app) as slow_client:

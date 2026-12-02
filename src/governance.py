@@ -111,8 +111,22 @@ class GovernanceService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="page_size must be >= 1")
         return min(int(requested_page_size), cap)
 
+    def enforce_rate_limit(self, caller: CallerIdentity, scope: str = "api") -> None:
+        allowed, _remaining = self.store.check_rate_limit(
+            caller.oid,
+            scope=scope,
+            limit=self.settings.rate_limit_per_minute,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Per-caller API rate limit exceeded",
+                headers={"Retry-After": "60"},
+            )
+
     @contextmanager
     def execution_slot(self, caller: CallerIdentity, execution_type: str = "query") -> Iterator[str]:
+        self.enforce_rate_limit(caller, scope=execution_type)
         quotas = self.store.get_quotas(caller.oid)
         lease = max(30, int(quotas["query_timeout_seconds"]) + 15)
         acquired, exec_id, reason = self.store.acquire_execution_slot(

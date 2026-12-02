@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import os
@@ -38,11 +37,6 @@ class ExportService:
         self.obo_adapter = obo_adapter
         Path(self.settings.export_dir).mkdir(parents=True, exist_ok=True)
 
-    @staticmethod
-    def _request_hash(payload: dict[str, Any]) -> str:
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
     async def create_export_job(
         self,
         *,
@@ -68,17 +62,16 @@ class ExportService:
             "filters": [f.model_dump(mode="json") for f in filters],
             "format": export_format,
         }
-        req_hash = self._request_hash(payload_sig)
 
         if idempotency_key:
-            cached = self.store.get_idempotency_record(idempotency_key, caller.oid, action)
-            if cached:
-                if cached["request_hash"] != req_hash:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Idempotency-Key reused with different export request payload",
-                    )
-                return cached["response"], True
+            cached = self.store.idempotency_guard.check(
+                actor=caller.oid,
+                action=action,
+                idempotency_key=idempotency_key,
+                payload=payload_sig,
+            )
+            if cached is not None:
+                return cached["body"], True
 
         filter_cols = [f.column for f in filters]
         policy, effective_cols = self.governance.resolve_and_authorize_dataset(
@@ -124,13 +117,13 @@ class ExportService:
 
         response_body = self._format_job_response(job)
         if idempotency_key:
-            self.store.save_idempotency_record(
-                idempotency_key=idempotency_key,
-                actor_oid=caller.oid,
+            self.store.idempotency_guard.record(
+                actor=caller.oid,
                 action=action,
-                request_hash=req_hash,
+                idempotency_key=idempotency_key,
+                payload=payload_sig,
                 status_code=status.HTTP_202_ACCEPTED,
-                response=response_body,
+                body=response_body,
             )
 
         self.governance.record_audit(

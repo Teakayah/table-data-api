@@ -1,4 +1,17 @@
 services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   api:
     build: &table-data-build
       context: .
@@ -10,12 +23,17 @@ services:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       WAREHOUSE_BACKEND: synthetic
-      STATE_DB_PATH: /app/data/table_data_api.db
+      REDIS_URL: redis://redis:6379/0
+      DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
       EXPORT_DIR: /app/data/exports
       EXPORT_ARTIFACT_TTL_SECONDS: "900"
       CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
     volumes:
       - shared-data:/app/data
+      - snapshot-data:/var/data/snapshots
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready')"]
       interval: 15s
@@ -29,15 +47,21 @@ services:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       WAREHOUSE_BACKEND: synthetic
-      STATE_DB_PATH: /app/data/table_data_api.db
+      REDIS_URL: redis://redis:6379/0
+      DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
       EXPORT_DIR: /app/data/exports
       EXPORT_ARTIFACT_TTL_SECONDS: "900"
       CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
     volumes:
       - shared-data:/app/data
+      - snapshot-data:/var/data/snapshots
     depends_on:
+      redis:
+        condition: service_healthy
       api:
         condition: service_healthy
 
 volumes:
+  redis-data:
   shared-data:
+  snapshot-data:

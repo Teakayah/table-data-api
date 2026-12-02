@@ -14,6 +14,7 @@ from typing import Any, Protocol
 import duckdb
 import httpx
 from fastapi import HTTPException, status
+from platform_core.http_client import create_async_client
 from pydantic import BaseModel, Field, model_validator
 
 from src.auth import CallerIdentity
@@ -513,7 +514,7 @@ class DatabricksStatementExecutor:
         }
 
         owns_client = self._http_client is None
-        client = self._http_client or httpx.AsyncClient(timeout=float(timeout_seconds) + 5.0)
+        client = self._http_client or create_async_client(timeout=float(timeout_seconds) + 5.0)
         deadline = time.monotonic() + float(timeout_seconds)
         try:
             url = f"{self.settings.databricks_host}/api/2.0/sql/statements"

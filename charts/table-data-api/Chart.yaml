@@ -1,6 +1,10 @@
 apiVersion: v2
 name: table-data-api
-description: Governed, identity-scoped Table Data API and asynchronous export worker
+description: Governed, identity-scoped Table Data API and asynchronous export worker (platform-app wrapper)
 type: application
 version: 1.0.0
 appVersion: "1.0.0"
+dependencies:
+  - name: platform-app
+    version: "0.1.0"
+    repository: "file://../../../data-platform-common/charts/platform-app"

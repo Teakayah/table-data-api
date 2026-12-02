@@ -1,44 +1,61 @@
-nameOverride: ""
-fullnameOverride: ""
+platform-app:
+  environment: production
 
-image:
-  repository: ghcr.io/contoso/table-data-api
-  tag: "1.0.0"
-  pullPolicy: IfNotPresent
+  nameOverride: ""
+  fullnameOverride: ""
 
-environment: production
-warehouseBackend: databricks
-requireMfaAmr: true
-requiredAuthContext: ""
-requiredAdminAuthContext: ""
-databricksResourceId: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
-exportArtifactTtlSeconds: 900
-exportJobTimeoutSeconds: 120
-cursorTtlSeconds: 600
-warehouseMaxConcurrency: 16
-perCallerMaxConcurrency: 4
-queryTimeoutSeconds: 30
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
 
-entra:
-  tenantId: ""
-  apiAudience: "api://table-data-api"
-  apiScopeUri: ""
-  pkceClientId: ""
+  auth:
+    enableMockAuth: false
+    tenantId: "00000000-0000-0000-0000-000000000000"
+    clientId: "00000000-0000-0000-0000-000000000001"
+    apiAudience: "api://table-data-api"
 
-databricks:
-  host: ""
-  warehouseId: ""
-  workloadClientIds: {}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
 
-database:
-  stateDbPath: /app/data/table_data_api.db
-  databaseUrlSecretKey: database-url
+  image:
+    repository: ghcr.io/contoso/table-data-api
+    tag: "1.0.0"
+    digest: ""
+    pullPolicy: IfNotPresent
 
-existingSecret: table-data-api-secrets
+  service:
+    enabled: true
+    type: ClusterIP
+    port: 8000
+    targetPort: 8000
 
-api:
-  replicaCount: 2
-  port: 8000
+  ingress:
+    enabled: true
+    className: nginx
+    host: table-data-api.platform.internal
+    controllerNamespace: ingress-nginx
+    tls:
+      enabled: true
+      secretName: table-data-api-tls
+      clusterIssuer: letsencrypt-prod
+    stickySession:
+      enabled: false
+      cookieName: PLATFORM_AFFINITY
+    privateCidrs:
+      - "10.0.0.0/8"
+      - "172.16.0.0/12"
+    annotations: {}
+
+  replicas: 2
   resources:
     requests:
       cpu: 250m
@@ -46,17 +63,89 @@ api:
     limits:
       cpu: 1000m
       memory: 1Gi
+
   hpa:
     enabled: true
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+
   pdb:
     enabled: true
     minAvailable: 1
 
-worker:
-  replicaCount: 2
+  persistence:
+    enabled: true
+    accessMode: ReadWriteMany
+    size: 5Gi
+    storageClassName: ""
+    mountPath: /var/data/snapshots
+
+  networkPolicy:
+    enabled: true
+    allowDns: true
+    egressPorts:
+      - 443
+      - 6379
+
+  redis:
+    urlSecret:
+      name: table-data-api-redis
+      key: url
+    tls:
+      enabled: true
+    auth:
+      enabled: true
+      existingSecret: table-data-api-redis
+      existingSecretKey: password
+    persistence:
+      appendonly: true
+      size: 5Gi
+
+  syncWorker:
+    enabled: true
+    replicas: 1
+    image:
+      repository: ghcr.io/contoso/table-data-api
+      tag: "1.0.0"
+      digest: ""
+
+  config:
+    LOG_LEVEL: INFO
+    AIRGAPPED_MODE: "true"
+    WAREHOUSE_BACKEND: databricks
+    REQUIRE_MFA_AMR: "false"
+    REQUIRED_AUTH_CONTEXT: ""
+    REQUIRED_ADMIN_AUTH_CONTEXT: ""
+    API_SCOPE_URI: "api://table-data-api"
+    ENTRA_PKCE_CLIENT_ID: ""
+    DATABRICKS_RESOURCE_ID: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+    DATABRICKS_HOST: ""
+    DATABRICKS_WAREHOUSE_ID: ""
+    DATABRICKS_WORKLOAD_CLIENT_IDS: "{}"
+    DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
+    EXPORT_DIR: /tmp/exports
+    EXPORT_ARTIFACT_TTL_SECONDS: "900"
+    EXPORT_JOB_TIMEOUT_SECONDS: "120"
+    CURSOR_TTL_SECONDS: "600"
+    WAREHOUSE_MAX_CONCURRENCY: "16"
+    PER_CALLER_MAX_CONCURRENCY: "4"
+    QUERY_TIMEOUT_SECONDS: "30"
+    RATE_LIMIT_PER_MINUTE: "1000"
+
+  secrets:
+    CLIENT_ID:
+      name: table-data-api-secrets
+      key: client-id
+    CLIENT_SECRET:
+      name: table-data-api-secrets
+      key: client-secret
+    CURSOR_SIGNING_SECRET:
+      name: table-data-api-secrets
+      key: cursor-signing-secret
+
+exportWorker:
+  replicas: 2
   pollIntervalSeconds: 1.0
   resources:
     requests:
@@ -70,22 +159,3 @@ worker:
     minReplicas: 2
     maxReplicas: 8
     targetCPUUtilizationPercentage: 75
-  pdb:
-    enabled: true
-    minAvailable: 1
-
-service:
-  type: ClusterIP
-  port: 8000
-
-networkPolicy:
-  enabled: true
-  allowedIngressCidrs:
-    - 10.0.0.0/8
-    - 172.16.0.0/12
-
-persistence:
-  enabled: true
-  storageClass: ""
-  accessMode: ReadWriteMany
-  size: 5Gi
