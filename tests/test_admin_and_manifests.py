@@ -243,6 +243,16 @@ def test_k8s_and_helm_manifests_validation() -> None:
     with pytest.raises(ValidationError):
         jsonschema.validate(bad_redis, schema)
 
+    # A single-node development rehearsal can share an RWO export volume.
+    development = copy.deepcopy(values)
+    development["platform-app"]["environment"] = "development"
+    development["exportsPersistence"]["accessMode"] = "ReadWriteOnce"
+    jsonschema.validate(development, schema)
+    for environment in ("staging", "production"):
+        development["platform-app"]["environment"] = environment
+        with pytest.raises(ValidationError, match="ReadWriteMany"):
+            jsonschema.validate(development, schema)
+
     # Validate thin wrapper template references platform-app for API, export worker, and sync-worker
     platform_tpl = (ROOT / "charts" / "table-data-api" / "templates" / "platform.yaml").read_text(encoding="utf-8")
     assert 'platform-app.deployment' in platform_tpl

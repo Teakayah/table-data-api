@@ -6,6 +6,26 @@
   "not": {
     "required": ["envFrom"]
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "platform-app": {
+            "properties": { "environment": { "const": "development" } },
+            "required": ["environment"]
+          }
+        },
+        "required": ["platform-app"]
+      },
+      "else": {
+        "properties": {
+          "exportsPersistence": {
+            "properties": { "accessMode": { "const": "ReadWriteMany" } }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "platform-app": {
       "type": "object",
@@ -192,7 +212,7 @@
       "required": ["enabled", "accessMode", "mountPath"],
       "properties": {
         "enabled": { "type": "boolean" },
-        "accessMode": { "type": "string", "const": "ReadWriteMany" },
+        "accessMode": { "type": "string", "enum": ["ReadWriteOnce", "ReadWriteMany"] },
         "size": { "type": "string", "minLength": 1 },
         "mountPath": { "type": "string", "minLength": 1 }
       }

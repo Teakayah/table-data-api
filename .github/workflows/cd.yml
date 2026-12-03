@@ -37,6 +37,8 @@ jobs:
       namespace: table-data-api
       environment: ${{ inputs.environment || 'staging' }}
       deploy: ${{ inputs.deploy || false }}
+      require-site-values: true
+      deployment-components: "api worker sync-worker"
       platform-common-repository: Teakayah/data-platform-common
       platform-common-ref: feat/common-platform
     secrets: inherit
