@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from platform_core.middleware import DEFAULT_CSP
 
 from scripts.check_openapi_compat import check_compatibility
 from scripts.export_openapi import build_openapi_schema
@@ -60,3 +62,31 @@ def test_swagger_ui_and_developer_onboarding(client: TestClient) -> None:
     assert body["entra_auth"]["workload_app_role"] == "TableData.Workload.Read"
     assert "curl" in body["delegated_human_example"]
     assert "python" in body["managed_workload_example"]
+
+
+def test_swagger_ui_loads_its_assets_from_the_api_origin(client: TestClient) -> None:
+    expected_assets = {
+        "/docs": {"swagger-ui-bundle.js", "swagger-ui.css", "swagger-init.js", "favicon-32x32.png"},
+        "/docs/oauth2-redirect": {"oauth2-redirect.js"},
+    }
+    for path, expected in expected_assets.items():
+        page = client.get(path)
+        assert page.status_code == 200
+        csp = page.headers["content-security-policy"]
+        assert "script-src 'self'" in csp
+        assert all("'unsafe-inline'" not in directive for directive in csp.split(";") if "script-src" in directive)
+        assert re.findall(r"<script\b[^>]*>(.*?)</script>", page.text, flags=re.DOTALL) == [""] * (
+            2 if path == "/docs" else 1
+        )
+        urls = re.findall(r'(?:href|src)="([^"]+)"', page.text)
+        assert {url.rsplit("/", 1)[-1] for url in urls} == expected
+        for url in urls:
+            assert url.startswith("/docs-assets/")
+            asset = client.get(url)
+            assert asset.status_code == 200
+            assert asset.content
+            assert asset.headers["x-content-type-options"] == "nosniff"
+
+    initializer = client.get("/docs-assets/swagger-init.js").text
+    assert "validatorUrl: null" in initializer
+    assert client.get("/health/live").headers["content-security-policy"] == DEFAULT_CSP

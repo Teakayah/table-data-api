@@ -40,6 +40,10 @@ python -m src.worker --poll-interval 1.0
 python -m src.worker --sync-forever
 ```
 
+Open Swagger UI at `http://localhost:8000/docs` for local development or use port 8090 in the full-platform demo. In the demo, open **Authorize**, enter `mock-human-finance` under **BearerAuth**, and try `GET /api/v1/tables`. Enter the token value on its own.
+
+The API serves Swagger UI from the local `swagger-ui-dist` 5.36.0 assets in `src/swagger_assets`. The docs and OpenAPI schema load behind the firewall. Entra authorization outside demo mode still requires access to the configured identity provider. [Upstream distribution](https://www.npmjs.com/package/swagger-ui-dist/v/5.36.0)
+
 ## Verification
 
 ```bash

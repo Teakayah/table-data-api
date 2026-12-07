@@ -32,6 +32,7 @@ from src.governance import GovernanceService
 from src.monitoring import RequestTelemetryMiddleware, monitor_alerts
 from src.routers import exports, health, management, tables
 from src.store import StateStore
+from src.swagger import register_swagger_ui
 from src.warehouse import (
     DatabricksStatementExecutor,
     SyntheticUnityCatalogExecutor,
@@ -102,6 +103,7 @@ def create_app(
         title="Table Data API",
         version=cfg.service_version,
         lifespan=lifespan,
+        docs_url=None,
         description=(
             "Governed, identity-scoped REST API for Unity Catalog table queries and asynchronous exports. "
             "Enforces Entra ID delegated OBO and managed workload RBAC, column projections, parameterized "
@@ -165,6 +167,7 @@ def create_app(
     app.include_router(tables.router)
     app.include_router(exports.router)
     app.include_router(management.router)
+    register_swagger_ui(app, enable_mock_auth=cfg.enable_mock_auth)
 
     def custom_openapi() -> dict[str, Any]:
         if app.openapi_schema:
