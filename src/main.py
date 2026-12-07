@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse, Response
 from platform_core.auth import EntraJWTValidator
 from platform_core.middleware import (
     CorrelationIDMiddleware,
@@ -17,11 +23,13 @@ from platform_core.middleware import (
 )
 from platform_core.redis_client import RedisClient
 from platform_core.sync_worker import WarehouseSink
+from starlette.exceptions import HTTPException
 
 from src.auth import Authenticator, EntraOBOAdapter
 from src.config import Settings
 from src.exports import ExportService
 from src.governance import GovernanceService
+from src.monitoring import RequestTelemetryMiddleware, monitor_alerts
 from src.routers import exports, health, management, tables
 from src.store import StateStore
 from src.warehouse import (
@@ -80,9 +88,20 @@ def create_app(
     scope_uri = cfg.api_scope_uri or audience
     tenant_id = cfg.tenant_id or "00000000-0000-0000-0000-000000000000"
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task = asyncio.create_task(monitor_alerts(state_store, exports_enabled=cfg.warehouse_backend == "synthetic"))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     app = FastAPI(
         title="Table Data API",
         version=cfg.service_version,
+        lifespan=lifespan,
         description=(
             "Governed, identity-scoped REST API for Unity Catalog table queries and asynchronous exports. "
             "Enforces Entra ID delegated OBO and managed workload RBAC, column projections, parameterized "
@@ -105,6 +124,24 @@ def create_app(
     app.state.governance = governance
     app.state.export_service = export_service
 
+    @app.exception_handler(HTTPException)
+    async def handle_http_error(request: Request, exc: HTTPException) -> Response:
+        if exc.status_code < 400:
+            return await http_exception_handler(request, exc)
+        return JSONResponse(
+            {"detail": exc.detail, "correlation_id": request.state.correlation_id},
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            {"detail": jsonable_encoder(exc.errors()), "correlation_id": request.state.correlation_id},
+            status_code=422,
+        )
+
+    app.add_middleware(RequestTelemetryMiddleware, redis=state_store.redis)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(CorrelationIDMiddleware)
     cors_origins = cfg.allowed_origins if cfg.allowed_origins else build_cors_origins()
@@ -121,7 +158,7 @@ def create_app(
                 "X-Target-Environment",
                 "Idempotency-Key",
             ],
-            expose_headers=["WWW-Authenticate"],
+            expose_headers=["WWW-Authenticate", "X-Correlation-ID", "Retry-After"],
         )
 
     app.include_router(health.router)

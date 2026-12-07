@@ -112,7 +112,7 @@ class GovernanceService:
         return min(int(requested_page_size), cap)
 
     def enforce_rate_limit(self, caller: CallerIdentity, scope: str = "api") -> None:
-        allowed, _remaining = self.store.check_rate_limit(
+        allowed, retry_after = self.store.check_rate_limit(
             caller.oid,
             scope=scope,
             limit=self.settings.rate_limit_per_minute,
@@ -121,7 +121,7 @@ class GovernanceService:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Per-caller API rate limit exceeded",
-                headers={"Retry-After": "60"},
+                headers={"Retry-After": str(retry_after)},
             )
 
     @contextmanager

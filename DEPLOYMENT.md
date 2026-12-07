@@ -64,6 +64,34 @@ helm upgrade --install table-data-api charts/table-data-api \
 
 The API, export worker, and singleton warehouse sync worker use the same image digest. For GitHub Actions, make the common repository accessible to the API repository and provide a read-only `PLATFORM_COMMON_TOKEN` if the common checkout is private. The transition workflows reference `feat/common-platform`. Pin both the reusable workflow and its common-source checkout to the same commit for a release. Set `TABLE_DATA_API_HELM_VALUES` to the environment values file relative to the chart before dispatching a deployment. The release workflow scans the image before publishing it.
 
+## Monitor client traffic and workers
+
+In Admin Console, open **API monitor** for the target environment. The corresponding Operations Viewer endpoint is `GET /api/v1/admin/status`. Rebuild or deploy the API, both workers, and Admin Console together to see the new signals.
+
+- Request counts combine API replicas over the current minute and the preceding four. They cover query and export routes, including handled validation failures, throttles, and server errors. The p95 is the upper bound of the matching latency bucket. Use gateway telemetry for any request that ends before it reaches the API.
+- **Traffic trends** show completed one-minute intervals for the last 15 or 60 minutes, filtered to all routes or one route. Redis keeps request buckets for about an hour. Values appear as traffic arrives after rollout, and minutes without requests have no error rate or p95. Authenticated clients can request the same series with `GET /api/v1/admin/status?trend_minutes=60`.
+- Worker metrics show their last successful check-ins, the last published snapshot, the age of the oldest queued export, and failures in the past hour.
+- When a client gets an error, use the response's `X-Correlation-ID` or `correlation_id` to search **Recent request errors** or **Unified Audit Trail**. Recent request errors show up to 100 entries from the last 15 minutes. Respect `Retry-After` on throttled requests. Fixed-window throttles return the seconds until the current window resets.
+
+The API evaluates alerts once a minute using shared Redis state, even with Admin Console closed. It logs transitions as `table_data_api_alert code=<code> state=firing` or `state=resolved`. Route those log events through your deployment's log collector to deliver notifications to operators. In standalone Compose, follow the events with `docker compose logs -f api`. Use the platform's service-availability monitor for a full API or Redis outage.
+
+### Deliver alerts and probe uptime
+
+Admin Console can opt in to recent alert transitions at `GET /api/v1/admin/status?include_notifications=true`. This uses the existing Operations Viewer authorization and internal Redis. The notification payload includes the alert code, state, and time. Operator-level follows and browser permissions are managed by Admin Console.
+
+The log event's `details` JSON includes the first observed firing time and the observed values and thresholds. Namespace and cluster identify the environment. Keep both warning and informational logs to capture firing and recovery. Group by environment and alert code and process `firing` and `resolved` separately. Use the first firing timestamp as part of the deduplication key.
+
+For AKS with Container Insights, start with [the ContainerLogV2 query](docs/azure-monitor-alerts.kql). Scope the query to the API's cluster and namespace, then connect a [log search alert rule](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/alerts-create-log-alert-rule) to the operations team's existing action group. Test both event states in staging and configure the destination to deduplicate overlapping evaluations. [ContainerLogV2 reference](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/containerlogv2)
+
+From a monitor outside the Table Data API pods, probe `/health/ready` on the same private ingress or service path clients use. Expect HTTP 200. A timeout, network error, or HTTP 503 should alert through the uptime monitor even if no API process is available to log an event. For a staging smoke check, substitute the private hostname in `curl --fail --silent --show-error --max-time 5 https://table-data-api.platform.internal/health/ready`.
+
+| Alert code | Default trigger |
+| --- | --- |
+| `sync_stale` | Sync worker has missed check-ins for five minutes or the published snapshot is at least ten minutes old. Evaluated after a ten-minute startup grace period. |
+| `export_worker_stale` | Export worker has missed check-ins for five minutes, where exports are enabled. |
+| `export_queue_stalled` | An export has waited at least five minutes and no export has started in that period. |
+| `server_errors_sustained` | The same route returned at least five 5xx responses and at least 10% 5xx in each of the last two complete minutes. |
+
 ## Cut over existing SQLite state
 
 1. Stop the legacy API and export workers. Make a SQLite backup with the legacy deployment quiesced. Store the backup and any old export artifacts securely for the approved retention period.

@@ -1,0 +1,10 @@
+// Use the target AKS resource ID and namespace. Query logs in a test environment before routing them.
+let clusterResource = '<aks-resource-id>';
+let apiNamespace = 'table-data-api';
+ContainerLogV2
+| where _ResourceId =~ clusterResource and PodNamespace == apiNamespace
+| extend message = tostring(LogMessage)
+| parse message with * 'table_data_api_alert code=' AlertCode ' state=' AlertState ' details=' Details
+| where AlertState in ('firing', 'resolved') and isnotempty(AlertCode)
+| extend AlertDetails = parse_json(Details)
+| project TimeGenerated, PodNamespace, PodName, AlertCode, AlertState, ActiveSince = tostring(AlertDetails.since), AlertDetails

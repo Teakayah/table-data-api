@@ -16,6 +16,7 @@ Ephemeral Redis-only state:
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -877,16 +878,19 @@ class StateStore:
         limit: int = 1000,
         window_seconds: int = 60,
     ) -> tuple[bool, int]:
-        """Ephemeral Redis-only fixed-window rate limit counter."""
+        """Return whether the request is allowed and how many seconds to wait if denied."""
         if limit <= 0:
             return True, 0
-        bucket = int(time.time()) // max(1, window_seconds)
+        window_seconds = max(1, window_seconds)
+        bucket = int(time.time()) // window_seconds
         key = f"{STATE_PREFIX}:ratelimit:{scope}:{caller_oid}:{bucket}"
         with self.redis.pipeline() as pipe:
             pipe.incr(key)
             pipe.expire(key, window_seconds + 5)
             count, _ = pipe.execute()
-        return count <= limit, max(0, limit - count)
+        if count <= limit:
+            return True, 0
+        return False, max(1, math.ceil((bucket + 1) * window_seconds - time.time()))
 
     # ------------------------------------------------------------------
     # Export Jobs (Metadata Durable + In-Flight Queue in Redis List)
@@ -1340,18 +1344,29 @@ class StateStore:
         capped = min(max(1, limit), 200)
         return result[:capped]
 
+    def get_export_metrics(self, *, now: datetime) -> dict[str, Any]:
+        jobs = self._read_durable_table("export_jobs", "job_id")
+        queued = [j["created_at"] for j in jobs if j["status"] == "queued"]
+        oldest = parse_utc(min(queued)) if queued else None
+        recent_cutoff = utc_iso(now - timedelta(hours=1))
+        return {
+            "queued_exports": len(queued),
+            "running_exports": sum(j["status"] == "running" for j in jobs),
+            "oldest_queued_export_age_seconds": max(0, int((now - oldest).total_seconds())) if oldest else None,
+            "failed_exports_last_hour": sum(
+                j["status"] == "failed" and (j.get("completed_at") or "") >= recent_cutoff for j in jobs
+            ),
+            "last_export_started_at": max((j["started_at"] for j in jobs if j.get("started_at")), default=None),
+        }
+
     def get_metrics_snapshot(self) -> dict[str, Any]:
         datasets = self.list_dataset_policies(approval_status="approved")
         workloads = [w for w in self.list_workloads() if w["status"] == "active"]
-        jobs = self.list_export_jobs(limit=500)
-        queued_exports = sum(1 for j in jobs if j["status"] == "queued")
-        running_exports = sum(1 for j in jobs if j["status"] == "running")
         audit_rows = self._read_durable_table("audit_events", "event_id")
         return {
             "approved_datasets": len(datasets),
             "active_workloads": len(workloads),
-            "queued_exports": queued_exports,
-            "running_exports": running_exports,
+            **self.get_export_metrics(now=utc_now()),
             "active_executions": self.count_active_executions(),
             "audit_events_total": len(audit_rows),
             "cache_epoch": self.outbox.get_cache_epoch(),

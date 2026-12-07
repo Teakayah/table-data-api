@@ -267,7 +267,9 @@ def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_expor
             assert json.loads(base64.b64decode(claims[1])) == {
                 "access_token": {"acrs": {"essential": True, "value": context}}
             }
-            assert response.headers["Access-Control-Expose-Headers"] == "WWW-Authenticate"
+            assert {name.strip() for name in response.headers["Access-Control-Expose-Headers"].split(",")} == {
+                "WWW-Authenticate", "X-Correlation-ID", "Retry-After",
+            }
             assert request(client, endpoint, scope, auth_context=context, roles=roles).status_code == 200
 
         assert request(client, "/api/v1/admin/status", "TableData.Admin", auth_context="c2").status_code == 403

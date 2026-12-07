@@ -1955,6 +1955,38 @@
     "/api/v1/admin/status": {
       "get": {
         "operationId": "admin_status_api_v1_admin_status_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "trend_minutes",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "15",
+                    "60"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trend Minutes"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_notifications",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Notifications",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

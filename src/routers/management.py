@@ -16,7 +16,8 @@ from src.auth import (
     CallerIdentity,
     require_admin_roles,
 )
-from src.store import utc_iso
+from src.monitoring import incident_feed, read_worker_progress, request_metrics
+from src.store import utc_iso, utc_now
 
 router = APIRouter(tags=["Management & Onboarding"])
 
@@ -312,9 +313,11 @@ async def developer_onboarding(request: Request) -> DeveloperOnboardingResponse:
     response_model=ServiceStatusResponse,
     summary="Standard Admin Console service health and metrics status",
 )
-async def admin_status(
+def admin_status(
     request: Request,
     response: Response,
+    trend_minutes: Literal["15", "60"] | None = None,
+    include_notifications: bool = False,
     caller: CallerIdentity = Depends(require_admin_roles(READER_ADMIN_ROLES)),
 ) -> ServiceStatusResponse:
     _correlation_id(request, response)
@@ -322,11 +325,24 @@ async def admin_status(
     settings = request.app.state.settings
     store = request.app.state.store
 
-    store_ok = False
+    service_status: Literal["healthy", "degraded", "unavailable"] = "unavailable"
     last_failure = None
+    last_snapshot = None
+    metrics = {}
     try:
-        store_ok = store.ping()
-        metrics = store.get_metrics_snapshot() if store_ok else {}
+        if store.ping():
+            service_status = "degraded"
+            snapshot_at, sync_at, export_at = read_worker_progress(store.redis)
+            last_snapshot = snapshot_at or store.db_manager.watermark_iso
+            metrics = {
+                **store.get_metrics_snapshot(),
+                **request_metrics(store.redis, trend_minutes=int(trend_minutes) if trend_minutes else None),
+                "sync_worker_at": sync_at,
+                "export_worker_at": export_at,
+            }
+            if include_notifications:
+                metrics["notification_events"] = incident_feed(store.redis, settings.environment).recent(now=utc_now())
+            service_status = "healthy"
     except Exception as exc:
         last_failure = type(exc).__name__
         metrics = {}
@@ -336,9 +352,9 @@ async def admin_status(
         environment=settings.environment,
         version=settings.service_version,
         git_sha=settings.git_sha,
-        status="healthy" if store_ok else "unavailable",
+        status=service_status,
         checked_at=utc_iso(),
-        last_successful_sync_at=utc_iso() if store_ok else None,
+        last_successful_sync_at=last_snapshot,
         last_failure=last_failure,
         metrics=metrics,
         diagnostics_url="/health/ready",

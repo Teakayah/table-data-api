@@ -31,6 +31,7 @@ from src.auth import CallerIdentity
 from src.config import Settings
 from src.exports import compute_artifact_expiry, serialize_export_rows
 from src.governance import GovernanceService
+from src.monitoring import worker_tick
 from src.store import StateStore, utc_iso
 from src.warehouse import (
     DatabricksStatementExecutor,
@@ -59,6 +60,13 @@ class ExportWorker:
         self.governance = GovernanceService(settings, store)
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
         self.sync_sink = sync_sink
+        self._last_heartbeat = float("-inf")
+
+    def _heartbeat(self, name: str) -> None:
+        now = time.monotonic()
+        if now - self._last_heartbeat >= 15:
+            worker_tick(self.store.redis, name)
+            self._last_heartbeat = now
 
     def sync_once(
         self,
@@ -69,12 +77,17 @@ class ExportWorker:
         rebuild: bool = True,
     ) -> tuple[DrainResult, SnapshotRebuildResult | None]:
         """Drain ``stream:pending_sync`` to warehouse sink and rebuild the RO DuckDB snapshot."""
-        return self.store.sync_and_rebuild_snapshot(
+        drained, snapshot = self.store.sync_and_rebuild_snapshot(
             sink=sink or self.sync_sink,
             snapshot_path=snapshot_path or self.settings.snapshot_path,
             watermark_iso=watermark_iso,
             rebuild=rebuild,
         )
+        if snapshot:
+            worker_tick(self.store.redis, "snapshot_at")
+        if not drained.retried and not drained.dlq:
+            self._heartbeat("sync_worker_at")
+        return drained, snapshot
 
     async def process_job(self, job: dict[str, Any]) -> dict[str, Any]:
         if self.settings.warehouse_backend == "databricks":
@@ -239,6 +252,7 @@ class ExportWorker:
         self.store.cleanup_expired_exports(export_dir=self.settings.export_dir)
 
         job = self.store.claim_next_export_job(self.worker_id)
+        self._heartbeat("export_worker_at")
         if not job:
             return False
         await self.process_job(job)

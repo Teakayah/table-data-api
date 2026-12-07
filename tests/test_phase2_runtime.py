@@ -18,6 +18,7 @@ from platform_core.redis_client import InMemoryRedisClient, LiveRedisClient, Red
 from platform_core.sync_worker import DatabricksSQLWarehouseSink, WarehouseUnavailable
 
 from scripts.migrate_sqlite import PRIMARY_KEYS, import_backup, load_backup
+from src.monitoring import record_request, request_metrics
 from src.store import EXPORT_QUEUE_KEY, StateStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,22 @@ def test_replica_coordination_and_worker_rehydration(real_redis, tmp_path: Path)
     finally:
         for store in stores:
             store.close()
+
+
+def test_live_redis_aggregates_requests_from_concurrent_writers(real_redis):
+    def observe(index: int) -> None:
+        code = 200 if index < 18 else 429 if index == 18 else 503
+        latency = 20 if code == 200 else 200
+        record_request(real_redis, "POST", "/api/v1/exports", code, latency, f"support-{index}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(observe, range(20)))
+
+    metrics = request_metrics(real_redis)
+    row, = metrics["request_traffic"]
+    assert row["status_counts"] == {200: 18, 429: 1, 503: 1}
+    assert (row["requests"], row["p95_ms"], row["server_errors"], row["throttled"]) == (20, 250, 1, 1)
+    assert {item["correlation_id"] for item in metrics["recent_request_errors"]} == {"support-18", "support-19"}
 
 
 def test_sync_requires_a_durable_sink_in_staging(tmp_path: Path):
