@@ -37,6 +37,21 @@ def test_traffic_and_snapshot_status_are_shared_across_replicas(client, dev_sett
         assert replica.get(STATUS, headers=ADMIN).json()["last_successful_sync_at"] == synced_at
 
 
+def test_table_discovery_tracks_gateway_request_id_for_backend_errors(client):
+    request_id = "44756a56-8b33-49c3-8af0-829392ec30c6"
+    assert client.get("/api/v1/tables", headers=HUMAN).status_code == 200
+    denied = client.get("/api/v1/tables", headers={"X-Correlation-ID": request_id})
+    assert denied.status_code == 401
+    assert denied.headers["X-Correlation-ID"] == request_id
+    metrics = client.get(STATUS, headers=ADMIN).json()["metrics"]
+    traffic, = metrics["request_traffic"]
+    assert traffic["status_counts"] == {"200": 1, "401": 1}
+    latest, = metrics["recent_request_errors"]
+    assert (latest["method"], latest["route"], latest["status"], latest["correlation_id"]) == (
+        "GET", "/api/v1/tables", 401, request_id,
+    )
+
+
 def test_trend_returns_complete_minutes_and_replica_wide_percentiles(client, redis_client, monkeypatch):
     end = int(datetime.now(timezone.utc).timestamp()) // 60 * 60
     route = "/api/v1/exports"

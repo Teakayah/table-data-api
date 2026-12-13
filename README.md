@@ -11,15 +11,17 @@ Governed, identity-scoped REST API for querying Unity Catalog tables and running
   - Durable governance tables (`dataset_policies`, `workload_registrations`, `quota_configs`, `export_jobs`, `audit_events`, `uc_grants`) write atomically to the Redis overlay and the `table-data-api:stream:pending_sync` outbox. Reads merge the latest overlay with a generation-tagged DuckDB snapshot.
   - A singleton `PlatformSyncWorker` drains the service's stream and publishes snapshots. The demo stores its synthetic warehouse in AOF-backed Redis. Staging and production use a dedicated Databricks SQL service principal.
   - Ephemeral Redis-only state stores `active_executions` concurrency leases, fixed-window rate limits, `IdempotencyGuard` records, and the `queue:export_jobs` list (`rpush`/`lpop`).
-- **SQL-Injection-Free Query API**:
-  - `POST /api/v1/tables/{catalog}/{schema}/{table}/query` accepts validated column projections and a typed structured filter AST (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `contains`), strictly parameterized with zero raw SQL interpolation.
+- **Curated Consumer API v1.1 & SQL-Injection-Free Queries**:
+  - **5-Operation APIM Consumer Contract** (`apim/table-data-v1.openapi.json`): `GET /api/v1/tables`, `GET /api/v1/tables/{catalog}/{schema}/{table}/schema`, `POST /api/v1/tables/{catalog}/{schema}/{table}/query` (structured filter AST, approved `sortable_columns` ordering blocking UC-masked columns with `403`, optional `curated_presets` usable in both `flexible` and `curated_presets_only` modes, server-merged `forced_filters`, RFC `Deprecation`/`Sunset` headers), `GET /api/v1/tables/{catalog}/{schema}/{table}/records/{record_id}` (`allow_pk_lookup`), and `POST /api/v1/tables/{catalog}/{schema}/{table}/aggregate` (`allow_aggregates`, live Databricks SQL Statement API execution).
+  - **Smart Daily Cache & Conditional HTTP (`ETag`/`304`)**: Canonical cache keys with column re-projection, automatic `caller_private` downgrade whenever UC RLS or masking is active, `ETag` + `X-Data-Freshness` + `X-Cache*` headers, `304 Not Modified` short-circuit with full audit recording, fail-closed `require_dq_pass` cutover gate (`held_dq_failed` when missing or non-`PASS`), and background `DATA_DICTIONARY_URL` permission & schema drift sync (`src/worker.py`).
+  - **Self-Service Publication Drafts**: `POST /api/v1/tables/publication-requests` lets interactive delegated users (`workload` principals rejected with `403`, rate-limited, identifier-validated) submit auditable `pending` policy drafts for Steward review.
 - **HMAC-SHA256 Signed Opaque Pagination Cursors**:
   - Bound to `(caller_oid, table_full_name, query_fingerprint, snapshot_id, offset, expires_at)` — rejects tampered, expired, or cross-caller cursors.
 - **Asynchronous Full-Result Exports (`jsonl` / `csv`)**:
   - The synthetic backend supports `POST /api/v1/exports`, the standalone worker (`src/worker.py`), TTL cleanup, and grant re-verification. Live Databricks exports remain gated pending delegated execution and download-time authorization.
 - **Scoped Admin API & Developer Onboarding (`platform_core.admin`)**:
-  - Matches the Cross-App Admin Contract (`/api/v1/admin/status`, `/api/v1/admin/audit`, `/api/v1/admin/datasets`, `/api/v1/admin/workloads`, `/api/v1/admin/quotas`, `/api/v1/admin/exports`) using `ServiceStatus`, `AuditEvent`, `sanitize_audit_details`, `validate_target_environment` (409 on missing/mismatch), and `IdempotencyGuard`.
-  - Authenticated Swagger UI (`/docs`), `GET /api/v1/developer/onboarding`, `openapi/v1.json`, and `scripts/check_openapi_compat.py`.
+  - Matches the Cross-App Admin Contract (`/api/v1/admin/status`, `/api/v1/admin/audit`, `/api/v1/admin/datasets`, `/api/v1/admin/datasets/{dataset_id}/preflight`, `/api/v1/admin/datasets/{dataset_id}/try-query` (`LIMIT 5` steward sandbox), `/api/v1/admin/datasets/sync-permissions`, `/api/v1/admin/cache/*`, `/api/v1/admin/workloads`, `/api/v1/admin/quotas`, `/api/v1/admin/exports`) using `ServiceStatus`, `AuditEvent`, `sanitize_audit_details`, `validate_target_environment` (409 on missing/mismatch), and `IdempotencyGuard`.
+  - Authenticated Swagger UI (`/docs`), `GET /api/v1/developer/onboarding`, `openapi/v1.json`, and `scripts/check_openapi_compat.py` + `scripts/apim_publish_check.py`.
 
 ## Quick Start (Local Development)
 
@@ -49,6 +51,7 @@ The API serves Swagger UI from the local `swagger-ui-dist` 5.36.0 assets in `src
 ```bash
 pytest tests/ -q
 python scripts/check_openapi_compat.py
+python scripts/apim_publish_check.py
 ```
 
 Install Helm and `redis-server` to include the chart and real-Redis tests. Set `REDIS_SERVER_BIN` if Redis is outside `PATH`. See the [deployment guide](DEPLOYMENT.md) for the one-command demo, production privileges, and SQLite cutover.
@@ -62,3 +65,5 @@ Install Helm and `redis-server` to include the chart and real-Redis tests. Set `
 - [ADR-001: Query-Time Identity & UC Enforcement](docs/adr-001-query-time-identity-and-uc-enforcement.md)
 - [ADR-002: Pagination & Async Export Architecture](docs/adr-002-pagination-and-async-export-architecture.md)
 - [ADR-003: APIM & Developer Onboarding](docs/adr-003-apim-developer-onboarding.md)
+- [ADR-004: Catalog Entra ID Permissions & Daily Query Cache](docs/adr-004-catalog-entra-permissions-and-daily-query-cache.md)
+- [ADR-005: Curated Consumer API v1.1 & Cache Automation](docs/adr-005-curated-consumer-api-and-cache-automation.md)

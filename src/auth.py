@@ -43,6 +43,7 @@ class CallerIdentity:
     app_id: str = ""
     scopes: tuple[str, ...] = ()
     app_roles: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
     amr: tuple[str, ...] = ()
     authentication_contexts: tuple[str, ...] = ()
     admin_roles: tuple[str, ...] = ()
@@ -163,6 +164,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "name": "Finance Analyst",
         "uc_principal": "finance_analysts",
         "scopes": ("TableData.Read",),
+        "groups": ("finance_analysts",),
         "amr": ("mfa",),
         "admin_roles": (),
     },
@@ -174,6 +176,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "name": "Research Scientist",
         "uc_principal": "research_analysts",
         "scopes": ("TableData.Read",),
+        "groups": ("research_analysts",),
         "amr": ("mfa",),
         "admin_roles": (),
     },
@@ -185,6 +188,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "name": "Denied User",
         "uc_principal": "denied_principals",
         "scopes": ("TableData.Read",),
+        "groups": (),
         "amr": ("mfa",),
         "admin_roles": (),
     },
@@ -196,6 +200,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "name": "No MFA Analyst",
         "uc_principal": "finance_analysts",
         "scopes": ("TableData.Read",),
+        "groups": ("finance_analysts",),
         "amr": ("pwd",),
         "admin_roles": (),
     },
@@ -249,6 +254,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "sub": "sub-access-approver",
         "email": "access.approver@contoso.com",
         "name": "Access Approver",
+        "uc_principal": "admin_principals",
         "admin_roles": ("access_approver",),
     },
     "mock-api-steward": {
@@ -257,6 +263,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "sub": "sub-api-steward",
         "email": "api.steward@contoso.com",
         "name": "API Steward",
+        "uc_principal": "admin_principals",
         "admin_roles": ("api_steward",),
     },
     "mock-admin": {
@@ -267,6 +274,7 @@ _MOCK_CALLERS: dict[str, dict[str, Any]] = {
         "name": "Platform Admin",
         "uc_principal": "admin_principals",
         "scopes": ("TableData.Read",),
+        "groups": ("admin_principals", "platform_admins"),
         "amr": ("mfa",),
         "admin_roles": ("admin",),
     },
@@ -320,13 +328,60 @@ class Authenticator:
             app_id=spec.get("app_id", ""),
             scopes=spec.get("scopes", ()),
             app_roles=spec.get("app_roles", ()),
+            groups=spec.get("groups", ()),
             amr=spec.get("amr", ()),
             admin_roles=spec.get("admin_roles", ()),
             is_mock=True,
             raw_token=token,
         )
 
-    def _claims_to_identity(self, claims: dict[str, Any], token: str) -> CallerIdentity:
+    @staticmethod
+    def _extract_scopes(claims: dict[str, Any]) -> tuple[str, ...]:
+        raw_scp = claims.get("scp", "")
+        if isinstance(raw_scp, str):
+            return tuple(s for s in raw_scp.split() if s)
+        if isinstance(raw_scp, list):
+            return tuple(str(s) for s in raw_scp)
+        return ()
+
+    @staticmethod
+    def _extract_str_tuple(claims: dict[str, Any], key: str, *, lower: bool = False) -> tuple[str, ...]:
+        raw = claims.get(key, [])
+        if not isinstance(raw, list):
+            return ()
+        return tuple(str(item).lower() if lower else str(item) for item in raw)
+
+    def _resolve_caller_type(
+        self,
+        claims: dict[str, Any],
+        *,
+        app_id: str,
+        scopes: tuple[str, ...],
+        app_roles: tuple[str, ...],
+        admin_roles: tuple[str, ...],
+    ) -> str:
+        is_app_token = claims.get("idtyp") == "app" or (
+            self.settings.warehouse_backend == "synthetic"
+            and "TableData.Workload.Read" in app_roles
+            and not scopes
+        )
+        if is_app_token:
+            if self.settings.warehouse_backend == "databricks" and (
+                not claims.get("oid") or not app_id or scopes
+            ):
+                raise HTTPException(401, "Valid Entra workload identity claims are required.")
+            return "workload"
+        if admin_roles and "TableData.Read" not in scopes:
+            return "admin"
+        return "human"
+
+    def _claims_to_identity(
+        self,
+        claims: dict[str, Any],
+        token: str,
+        *,
+        groups: tuple[str, ...] = (),
+    ) -> CallerIdentity:
         oid = str(claims.get("oid") or claims.get("sub") or "")
         if not oid:
             raise HTTPException(
@@ -335,61 +390,40 @@ class Authenticator:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        raw_scp = claims.get("scp", "")
-        if isinstance(raw_scp, str):
-            scopes = tuple(s for s in raw_scp.split() if s)
-        elif isinstance(raw_scp, list):
-            scopes = tuple(str(s) for s in raw_scp)
-        else:
-            scopes = ()
-
-        raw_roles = claims.get("roles", [])
-        roles = tuple(str(r) for r in raw_roles) if isinstance(raw_roles, list) else ()
-
-        raw_amr = claims.get("amr", [])
-        amr = tuple(str(a).lower() for a in raw_amr) if isinstance(raw_amr, list) else ()
-        raw_acrs = claims.get("acrs", [])
-        authentication_contexts = tuple(str(a) for a in raw_acrs) if isinstance(raw_acrs, list) else ()
-
+        scopes = self._extract_scopes(claims)
+        roles = self._extract_str_tuple(claims, "roles")
+        amr = self._extract_str_tuple(claims, "amr", lower=True)
+        authentication_contexts = self._extract_str_tuple(claims, "acrs")
         admin_roles = tuple(r for r in roles if r in ALL_ADMIN_ROLES)
         app_roles = tuple(r for r in roles if r not in ALL_ADMIN_ROLES)
-
         app_id = str(claims.get("azp") or claims.get("appid") or "")
-        is_app_token = claims.get("idtyp") == "app" or (
-            self.settings.warehouse_backend == "synthetic" and "TableData.Workload.Read" in app_roles and not scopes
+        caller_type = self._resolve_caller_type(
+            claims,
+            app_id=app_id,
+            scopes=scopes,
+            app_roles=app_roles,
+            admin_roles=admin_roles,
         )
 
-        if is_app_token:
-            if self.settings.warehouse_backend == "databricks" and (
-                not claims.get("oid") or not app_id or scopes
-            ):
-                raise HTTPException(401, "Valid Entra workload identity claims are required.")
-            caller_type = "workload"
-        elif admin_roles and "TableData.Read" not in scopes:
-            caller_type = "admin"
-        else:
-            caller_type = "human"
-
-        uc_principal = str(claims.get("uc_principal") or "")
         email = str(
             claims.get("preferred_username")
             or claims.get("upn")
             or claims.get("email")
             or f"{app_id or oid}@workload.entra.local"
         )
-        name = str(claims.get("name") or email)
-
+        resolved_groups = groups or self._extract_str_tuple(claims, "groups")
         return CallerIdentity(
             caller_type=caller_type,
             oid=oid,
             sub=str(claims.get("sub") or oid),
             email=email,
-            name=name,
+            name=str(claims.get("name") or email),
             tenant_id=str(claims.get("tid") or self.settings.tenant_id),
-            uc_principal=uc_principal,
+            uc_principal=str(claims.get("uc_principal") or ""),
             app_id=app_id or oid,
             scopes=scopes,
             app_roles=app_roles,
+            groups=resolved_groups,
             amr=amr,
             authentication_contexts=authentication_contexts,
             admin_roles=admin_roles,
@@ -420,7 +454,15 @@ class Authenticator:
             raise HTTPException(
                 401, "Invalid or expired Entra access token.", headers={"WWW-Authenticate": "Bearer"}
             ) from None
-        return self._claims_to_identity(claims, token)
+        oid = str(claims.get("oid") or claims.get("sub") or "")
+        groups: tuple[str, ...] = ()
+        if oid and hasattr(self.token_validator, "resolve_entra_groups"):
+            groups = tuple(
+                await self.token_validator.resolve_entra_groups(
+                    claims, token, oid=oid, redis_client=self.store.redis,
+                )
+            )
+        return self._claims_to_identity(claims, token, groups=groups)
 
     def _require_authentication_context(self, caller: CallerIdentity, context: str) -> None:
         if not context or context in caller.authentication_contexts:

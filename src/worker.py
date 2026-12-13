@@ -9,15 +9,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
+import os
 import signal
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import HTTPException
 from platform_core.config import ConfigError
+from platform_core.http_client import create_async_client
 from platform_core.redis_client import RedisError
 from platform_core.sync_worker import (
     DatabricksSQLWarehouseSink,
@@ -30,8 +34,9 @@ from platform_core.sync_worker import (
 from src.auth import CallerIdentity
 from src.config import Settings
 from src.exports import compute_artifact_expiry, serialize_export_rows
-from src.governance import GovernanceService
+from src.governance import GovernanceService, validate_identifier
 from src.monitoring import worker_tick
+from src.query_cache import QueryCacheService
 from src.store import StateStore, utc_iso
 from src.warehouse import (
     DatabricksStatementExecutor,
@@ -41,6 +46,7 @@ from src.warehouse import (
 )
 
 logger = logging.getLogger("table_data_api.worker")
+_SCHEMA_DRIFT_KEY = "table-data-api:monitor:schema_drift"
 
 
 class ExportWorker:
@@ -58,9 +64,11 @@ class ExportWorker:
         self.store = store
         self.warehouse = warehouse
         self.governance = GovernanceService(settings, store)
+        self.query_cache = QueryCacheService(store.redis, results_enabled=settings.warehouse_backend == "synthetic")
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
         self.sync_sink = sync_sink
         self._last_heartbeat = float("-inf")
+        self._last_drift_sync = float("-inf")
 
     def _heartbeat(self, name: str) -> None:
         now = time.monotonic()
@@ -109,6 +117,7 @@ class ExportWorker:
             app_id=job["caller_oid"] if job["caller_type"] == "workload" else "",
             scopes=("TableData.Read",) if job["caller_type"] == "human" else (),
             app_roles=("TableData.Workload.Read",) if job["caller_type"] == "workload" else (),
+            groups=tuple(job.get("caller_groups") or ()),
             amr=("mfa",),
             is_mock=self.settings.is_mock_auth_active,
         )
@@ -246,15 +255,208 @@ class ExportWorker:
             )
             return updated or job
 
+    async def process_warmup_once(self) -> dict[str, Any] | None:
+        """Pop and run at most one queued daily cache refresh / pre-warming job."""
+        job = self.query_cache.pop_warmup_job()
+        if not job:
+            return None
+        policies = self.store.list_dataset_policies(approval_status="approved")
+        grants_by_ds = {
+            pol["dataset_id"]: self.store.list_uc_grants_for_dataset(pol["dataset_id"])
+            for pol in policies
+        }
+        quotas = self.store.get_quotas("default")
+        summary = await self.query_cache.refresh_all(
+            policies=policies,
+            warehouse=self.warehouse,
+            dataset_ids=job.get("dataset_ids"),
+            max_rows_per_query=int(quotas["max_rows_per_query"]),
+            query_timeout_seconds=int(quotas["query_timeout_seconds"]),
+            tenant_id=self.settings.tenant_id,
+            trigger=str(job.get("trigger") or "worker"),
+            grants_by_dataset=grants_by_ds,
+            dq_status_by_dataset=job.get("dq_status_by_dataset") or None,
+        )
+        worker_tick(self.store.redis, "warmup_worker_at")
+        return summary
+
+    def _detect_policy_schema_drift(self, pol: dict[str, Any]) -> dict[str, Any] | None:
+        describe_fn = getattr(self.warehouse, "describe_table_schema", None)
+        if not callable(describe_fn):
+            return None
+        schema_rows = describe_fn(pol["catalog_name"], pol["schema_name"], pol["table_name"]) or []
+        upstream = {str(col.get("column_name")) for col in schema_rows if col.get("column_name")}
+        if not upstream:
+            return None
+        expected: set[str] = {str(c) for c in (pol.get("allowed_columns") or [])}
+        if pk := pol.get("primary_key_column"):
+            expected.add(str(pk))
+        expected.update(str(c) for c in (pol.get("sortable_columns") or []))
+        expected.update(str(f.get("column")) for f in (pol.get("forced_filters") or []) if f.get("column"))
+        for warm in pol.get("warmup_queries") or []:
+            expected.update(str(c) for c in (warm.get("columns") or []))
+        missing = sorted(col for col in expected if col and col not in upstream)
+        if not missing:
+            return None
+        return {
+            "dataset_id": pol["dataset_id"],
+            "missing_columns": missing,
+            "detected_at": utc_iso(),
+        }
+
+    async def _acquire_dictionary_client_token(self) -> str:
+        """Obtain a bearer token for background polling of Data Dictionary admin APIs."""
+        if getattr(self.settings, "is_mock_auth_active", False):
+            return (os.getenv("TABLE_DATA_API_MOCK_TOKEN") or "mock-api-steward").strip()
+        scope = (getattr(self.settings, "data_dictionary_scope", "") or "").strip()
+        client_id = (getattr(self.settings, "client_id", "") or "").strip()
+        client_secret = (getattr(self.settings, "client_secret", "") or "").strip()
+        tenant_id = (getattr(self.settings, "tenant_id", "") or "").strip()
+        if not (scope and client_id and client_secret and tenant_id):
+            return ""
+        try:
+            async with create_async_client(timeout=10.0) as client:
+                resp = await client.post(
+                    f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
+                    data={
+                        "grant_type": "client_credentials",
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                        "scope": scope,
+                    },
+                )
+            if resp.status_code == 200:
+                return str(resp.json().get("access_token") or "")
+        except Exception as exc:
+            logger.warning("Failed to obtain Data Dictionary client token (%s)", type(exc).__name__)
+        return ""
+
+    async def _fetch_catalog_permissions_from_dictionary(
+        self,
+        pol: dict[str, Any],
+        *,
+        bearer_token: str | None = None,
+    ) -> list[str] | None:
+        base_url = (getattr(self.settings, "data_dictionary_url", "") or "").strip().rstrip("/")
+        if not base_url:
+            return None
+        try:
+            cat = validate_identifier(pol["catalog_name"], "catalog")
+            sch = validate_identifier(pol["schema_name"], "schema")
+            tbl = validate_identifier(pol["table_name"], "table")
+        except HTTPException:
+            return None
+
+        token = bearer_token if bearer_token is not None else await self._acquire_dictionary_client_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        url = f"{base_url}/api/v1/admin/catalog/tables/{cat}/{sch}/{tbl}/permissions"
+        try:
+            async with create_async_client(timeout=10.0) as client:
+                resp = await client.get(url, headers=headers)
+            if resp.status_code != 200:
+                logger.warning(
+                    "Drift sync skipped %s: Data Dictionary permissions returned HTTP %s",
+                    pol.get("dataset_id"),
+                    resp.status_code,
+                )
+                return None
+            payload = resp.json()
+            raw_list = payload.get("select_principals") if isinstance(payload, dict) else None
+            if raw_list is None and isinstance(payload, dict):
+                raw_list = payload.get("select_groups") or payload.get("groups")
+            if not isinstance(raw_list, list) or any(not isinstance(item, str) for item in raw_list):
+                return None
+            return [item.strip() for item in raw_list if item and item.strip()]
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "Drift sync skipped %s: Data Dictionary unreachable (%s)",
+                pol.get("dataset_id"),
+                type(exc).__name__,
+            )
+            return None
+
+    async def process_drift_sync_once(
+        self,
+        *,
+        force: bool = False,
+        catalog_permissions_fetcher: Any = None,
+    ) -> dict[str, Any] | None:
+        """Periodically verify upstream column integrity and Entra ID group drift."""
+        interval = max(1, int(getattr(self.settings, "permission_sync_interval_seconds", 3600)))
+        if not force and (time.monotonic() - self._last_drift_sync) < interval:
+            return None
+        self._last_drift_sync = time.monotonic()
+
+        policies = self.store.list_dataset_policies(approval_status="approved")
+        drift_map: dict[str, Any] = {}
+        permissions_changed = 0
+
+        use_default_http = (
+            catalog_permissions_fetcher is None
+            and bool((getattr(self.settings, "data_dictionary_url", "") or "").strip())
+            and bool(policies)
+        )
+        dict_token = await self._acquire_dictionary_client_token() if use_default_http else None
+
+        for pol in policies:
+            ds_id = pol["dataset_id"]
+            if drift := self._detect_policy_schema_drift(pol):
+                drift_map[ds_id] = drift
+            raw_groups: list[str] | None = None
+            if catalog_permissions_fetcher is not None:
+                fetched = catalog_permissions_fetcher(pol)
+                if asyncio.iscoroutine(fetched):
+                    fetched = await fetched
+                raw_groups = fetched
+            elif use_default_http:
+                raw_groups = await self._fetch_catalog_permissions_from_dictionary(pol, bearer_token=dict_token)
+
+            if raw_groups is not None:
+                catalog_groups = sorted(dict.fromkeys(str(g) for g in raw_groups))
+                current_groups = sorted(dict.fromkeys(str(g) for g in (pol.get("allowed_entra_groups") or [])))
+                mode = str(pol.get("permission_mode") or "catalog_sync")
+                next_groups = (
+                    [g for g in current_groups if g in set(catalog_groups)]
+                    if mode == "catalog_subset"
+                    else catalog_groups
+                )
+                if sorted(next_groups) != current_groups:
+                    self.store.upsert_dataset_policy(
+                        {
+                            **pol,
+                            "allowed_entra_groups": next_groups,
+                            "permissions_synced_at": utc_iso(),
+                            "updated_by": "system:drift_sync",
+                        }
+                    )
+                    self.query_cache.invalidate_dataset(ds_id)
+                    permissions_changed += 1
+
+        try:
+            if drift_map:
+                self.store.redis.set(_SCHEMA_DRIFT_KEY, json.dumps(drift_map), ex=max(300, interval * 2))
+            else:
+                self.store.redis.delete(_SCHEMA_DRIFT_KEY)
+            worker_tick(self.store.redis, "drift_sync_worker_at")
+        except RedisError:
+            pass
+        return {
+            "checked": len(policies),
+            "schema_drift_datasets": drift_map,
+            "permissions_changed": permissions_changed,
+        }
+
     async def run_once(self) -> bool:
         """Run housekeeping (timeouts & TTL cleanup) and process at most one queued job."""
         self.store.recover_timed_out_exports(self.settings.export_job_timeout_seconds)
         self.store.cleanup_expired_exports(export_dir=self.settings.export_dir)
+        warmed = await self.process_warmup_once()
+        await self.process_drift_sync_once()
 
         job = self.store.claim_next_export_job(self.worker_id)
         self._heartbeat("export_worker_at")
         if not job:
-            return False
+            return warmed is not None
         await self.process_job(job)
         return True
 

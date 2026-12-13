@@ -93,6 +93,7 @@ class ExportService:
                     "caller_oid": caller.oid,
                     "caller_email": caller.email,
                     "caller_type": caller.caller_type,
+                    "caller_groups": list(caller.groups),
                     "uc_principal": caller.uc_principal or caller.app_id or caller.email,
                     "dataset_id": policy["dataset_id"],
                     "catalog_name": catalog,

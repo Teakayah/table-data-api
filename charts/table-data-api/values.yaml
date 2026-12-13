@@ -119,6 +119,8 @@ platform-app:
     DATABRICKS_HOST: ""
     DATABRICKS_WAREHOUSE_ID: ""
     DATABRICKS_WORKLOAD_CLIENT_IDS: "{}"
+    DATA_DICTIONARY_URL: ""
+    DATA_DICTIONARY_SCOPE: ""
     DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
     EXPORT_DIR: /var/data/exports
     EXPORT_ARTIFACT_TTL_SECONDS: "900"

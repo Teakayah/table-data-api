@@ -25,12 +25,34 @@ def validate_identifier(name: str, kind: str = "identifier") -> str:
     return name
 
 
+class DatasetAccessDenied(HTTPException):
+    """A caller failed a dataset-level authorization check."""
+
+    def __init__(self, detail: str, *, policy_updated_at: str) -> None:
+        super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+        self.policy_updated_at = policy_updated_at
+
+
 class GovernanceService:
-    """Enforces dataset policies, workload dataset allowlists, quotas, and audit logging."""
+    """Enforces dataset policies, Entra ID groups, workload dataset allowlists, quotas, and audit logging."""
 
     def __init__(self, settings: Settings, store: StateStore) -> None:
         self.settings = settings
         self.store = store
+
+    @staticmethod
+    def is_caller_authorized_for_entra_groups(
+        caller: CallerIdentity, policy: dict[str, Any],
+    ) -> bool:
+        """Fail-closed Entra ID group authorization against dataset policy ``allowed_entra_groups``."""
+        if caller.caller_type == "workload":
+            return True
+        allowed = {str(g).strip() for g in (policy.get("allowed_entra_groups") or []) if str(g).strip()}
+        if not allowed:
+            return False
+        if "SELECT_ALL_USERS" in allowed:
+            return True
+        return bool(allowed.intersection(caller.groups))
 
     def resolve_and_authorize_dataset(
         self,
@@ -70,10 +92,15 @@ class GovernanceService:
                     detail="Workload registration is missing or revoked",
                 )
             if dataset_id not in workload["allowed_datasets"] and "*" not in workload["allowed_datasets"]:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
+                raise DatasetAccessDenied(
                     detail=f"Workload is not authorized for dataset '{dataset_id}'",
+                    policy_updated_at=policy["updated_at"],
                 )
+        elif not self.is_caller_authorized_for_entra_groups(caller, policy):
+            raise DatasetAccessDenied(
+                detail=f"Caller Entra ID groups are not authorized for dataset '{dataset_id}'",
+                policy_updated_at=policy["updated_at"],
+            )
 
         allowed_cols = list(policy["allowed_columns"])
         allowed_set = set(allowed_cols)
@@ -125,8 +152,15 @@ class GovernanceService:
             )
 
     @contextmanager
-    def execution_slot(self, caller: CallerIdentity, execution_type: str = "query") -> Iterator[str]:
-        self.enforce_rate_limit(caller, scope=execution_type)
+    def execution_slot(
+        self,
+        caller: CallerIdentity,
+        execution_type: str = "query",
+        *,
+        enforce_limit: bool = True,
+    ) -> Iterator[str]:
+        if enforce_limit:
+            self.enforce_rate_limit(caller, scope=execution_type)
         quotas = self.store.get_quotas(caller.oid)
         lease = max(30, int(quotas["query_timeout_seconds"]) + 15)
         acquired, exec_id, reason = self.store.acquire_execution_slot(

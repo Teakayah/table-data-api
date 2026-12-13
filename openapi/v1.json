@@ -1,6 +1,109 @@
 {
   "components": {
     "schemas": {
+      "AdminTryQueryRequest": {
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "order_by": {
+            "items": {
+              "$ref": "#/components/schemas/SortSpec"
+            },
+            "maxItems": 5,
+            "title": "Order By",
+            "type": "array"
+          },
+          "page_size": {
+            "default": 5,
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "preset_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Name"
+          }
+        },
+        "title": "AdminTryQueryRequest",
+        "type": "object"
+      },
+      "AggregateMetricSpec": {
+        "description": "Typed aggregate metric specification (parameterized, zero raw SQL).",
+        "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "op": {
+            "enum": [
+              "count",
+              "sum",
+              "avg",
+              "min",
+              "max"
+            ],
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "AggregateMetricSpec",
+        "type": "object"
+      },
       "AuditEventResponse": {
         "properties": {
           "action": {
@@ -37,6 +140,7 @@
             "type": "string"
           },
           "outcome": {
+            "default": "success",
             "title": "Outcome",
             "type": "string"
           },
@@ -50,45 +154,231 @@
           }
         },
         "required": [
-          "event_id",
-          "correlation_id",
           "service",
-          "environment",
           "actor_email",
           "actor_role",
           "action",
-          "resource",
-          "outcome",
-          "created_at"
+          "resource"
         ],
         "title": "AuditEventResponse",
         "type": "object"
       },
+      "CacheRefreshRequest": {
+        "properties": {
+          "async_mode": {
+            "default": false,
+            "title": "Async Mode",
+            "type": "boolean"
+          },
+          "dataset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Ids"
+          },
+          "dq_status_by_dataset": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dq Status By Dataset"
+          },
+          "trigger": {
+            "default": "daily_etl",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "title": "CacheRefreshRequest",
+        "type": "object"
+      },
+      "CuratedQueryPreset": {
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Description",
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "order_by": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "maxItems": 5,
+            "title": "Order By",
+            "type": "array"
+          },
+          "page_size": {
+            "default": 100,
+            "maximum": 5000.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CuratedQueryPreset",
+        "type": "object"
+      },
       "DatasetPolicyCreateRequest": {
         "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
           "allowed_columns": {
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "title": "Allowed Columns",
             "type": "array"
           },
+          "allowed_entra_groups": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Entra Groups",
+            "type": "array"
+          },
           "approval_status": {
-            "default": "pending",
-            "enum": [
-              "pending",
-              "approved",
-              "revoked"
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "approved",
+                  "revoked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Approval Status",
+            "title": "Approval Status"
+          },
+          "auto_warm_top_n": {
+            "default": 0,
+            "maximum": 25.0,
+            "minimum": 0.0,
+            "title": "Auto Warm Top N",
+            "type": "integer"
+          },
+          "cache_enabled": {
+            "default": true,
+            "title": "Cache Enabled",
+            "type": "boolean"
+          },
+          "cache_max_entry_bytes": {
+            "default": 1048576,
+            "maximum": 10485760.0,
+            "minimum": 1024.0,
+            "title": "Cache Max Entry Bytes",
+            "type": "integer"
+          },
+          "cache_scope": {
+            "default": "caller_private",
+            "enum": [
+              "caller_private",
+              "group_shared"
+            ],
+            "title": "Cache Scope",
             "type": "string"
           },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "maximum": 604800.0,
+            "minimum": 0.0,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
+          },
+          "catalog": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog"
+          },
           "catalog_name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Catalog Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Name"
           },
           "classification": {
             "default": "internal",
@@ -101,6 +391,23 @@
             "title": "Classification",
             "type": "string"
           },
+          "curated_presets": {
+            "items": {
+              "$ref": "#/components/schemas/CuratedQueryPreset"
+            },
+            "maxItems": 20,
+            "title": "Curated Presets",
+            "type": "array"
+          },
+          "deprecation_status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "deprecated"
+            ],
+            "title": "Deprecation Status",
+            "type": "string"
+          },
           "description": {
             "default": "",
             "title": "Description",
@@ -111,56 +418,222 @@
             "title": "Export Enabled",
             "type": "boolean"
           },
+          "forced_filters": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 10,
+            "title": "Forced Filters",
+            "type": "array"
+          },
           "max_export_bytes": {
             "default": 10485760,
             "maximum": 536870912.0,
-            "minimum": 1024.0,
+            "minimum": 0.0,
             "title": "Max Export Bytes",
             "type": "integer"
           },
           "max_export_rows": {
             "default": 50000,
             "maximum": 1000000.0,
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Max Export Rows",
             "type": "integer"
           },
           "max_page_size": {
             "default": 100,
-            "maximum": 1000.0,
+            "maximum": 5000.0,
             "minimum": 1.0,
             "title": "Max Page Size",
             "type": "integer"
           },
-          "schema_name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Schema Name",
+          "permission_mode": {
+            "default": "catalog_sync",
+            "enum": [
+              "catalog_sync",
+              "catalog_subset"
+            ],
+            "title": "Permission Mode",
             "type": "string"
+          },
+          "permissions_synced_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions Synced At"
+          },
+          "primary_key_column": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Key Column"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "enum": [
+              "flexible",
+              "curated_presets_only"
+            ],
+            "title": "Query Mode",
+            "type": "string"
+          },
+          "require_dq_pass": {
+            "default": false,
+            "title": "Require Dq Pass",
+            "type": "boolean"
+          },
+          "schema": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema"
+          },
+          "schema_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Name"
+          },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "stale_while_revalidate_seconds": {
+            "default": 0,
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Stale While Revalidate Seconds",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "approved",
+                  "revoked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
           },
           "steward_email": {
             "default": "",
             "title": "Steward Email",
             "type": "string"
           },
+          "sunset_at": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset At"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table"
+          },
           "table_name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Table Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Name"
+          },
+          "warmup_enabled": {
+            "default": false,
+            "title": "Warmup Enabled",
+            "type": "boolean"
+          },
+          "warmup_max_pages": {
+            "default": 1,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Warmup Max Pages",
+            "type": "integer"
+          },
+          "warmup_queries": {
+            "items": {
+              "$ref": "#/components/schemas/WarmupQuerySpec"
+            },
+            "maxItems": 20,
+            "title": "Warmup Queries",
+            "type": "array"
           }
         },
-        "required": [
-          "catalog_name",
-          "schema_name",
-          "table_name",
-          "allowed_columns"
-        ],
         "title": "DatasetPolicyCreateRequest",
         "type": "object"
       },
       "DatasetPolicyResponse": {
         "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
           "allowed_columns": {
             "items": {
               "type": "string"
@@ -168,9 +641,41 @@
             "title": "Allowed Columns",
             "type": "array"
           },
+          "allowed_entra_groups": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Entra Groups",
+            "type": "array"
+          },
           "approval_status": {
             "title": "Approval Status",
             "type": "string"
+          },
+          "auto_warm_top_n": {
+            "default": 0,
+            "title": "Auto Warm Top N",
+            "type": "integer"
+          },
+          "cache_enabled": {
+            "default": true,
+            "title": "Cache Enabled",
+            "type": "boolean"
+          },
+          "cache_max_entry_bytes": {
+            "default": 1048576,
+            "title": "Cache Max Entry Bytes",
+            "type": "integer"
+          },
+          "cache_scope": {
+            "default": "caller_private",
+            "title": "Cache Scope",
+            "type": "string"
+          },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
           },
           "catalog_name": {
             "title": "Catalog Name",
@@ -180,8 +685,20 @@
             "title": "Classification",
             "type": "string"
           },
+          "curated_presets": {
+            "items": {
+              "$ref": "#/components/schemas/CuratedQueryPreset"
+            },
+            "title": "Curated Presets",
+            "type": "array"
+          },
           "dataset_id": {
             "title": "Dataset Id",
+            "type": "string"
+          },
+          "deprecation_status": {
+            "default": "active",
+            "title": "Deprecation Status",
             "type": "string"
           },
           "description": {
@@ -192,6 +709,14 @@
             "title": "Export Enabled",
             "type": "boolean"
           },
+          "forced_filters": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Forced Filters",
+            "type": "array"
+          },
           "max_export_bytes": {
             "title": "Max Export Bytes",
             "type": "integer"
@@ -204,13 +729,73 @@
             "title": "Max Page Size",
             "type": "integer"
           },
+          "permission_mode": {
+            "default": "catalog_sync",
+            "title": "Permission Mode",
+            "type": "string"
+          },
+          "permissions_synced_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions Synced At"
+          },
+          "primary_key_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Key Column"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "title": "Query Mode",
+            "type": "string"
+          },
+          "require_dq_pass": {
+            "default": false,
+            "title": "Require Dq Pass",
+            "type": "boolean"
+          },
           "schema_name": {
             "title": "Schema Name",
             "type": "string"
           },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "stale_while_revalidate_seconds": {
+            "default": 0,
+            "title": "Stale While Revalidate Seconds",
+            "type": "integer"
+          },
           "steward_email": {
             "title": "Steward Email",
             "type": "string"
+          },
+          "sunset_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset At"
           },
           "table_name": {
             "title": "Table Name",
@@ -223,6 +808,23 @@
           "updated_by": {
             "title": "Updated By",
             "type": "string"
+          },
+          "warmup_enabled": {
+            "default": false,
+            "title": "Warmup Enabled",
+            "type": "boolean"
+          },
+          "warmup_max_pages": {
+            "default": 1,
+            "title": "Warmup Max Pages",
+            "type": "integer"
+          },
+          "warmup_queries": {
+            "items": {
+              "$ref": "#/components/schemas/WarmupQuerySpec"
+            },
+            "title": "Warmup Queries",
+            "type": "array"
           }
         },
         "required": [
@@ -247,6 +849,39 @@
       },
       "DatasetPolicyUpdateRequest": {
         "properties": {
+          "allow_aggregates": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Aggregates"
+          },
+          "allow_pk_lookup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Pk Lookup"
+          },
+          "allow_sorting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Sorting"
+          },
           "allowed_columns": {
             "anyOf": [
               {
@@ -261,6 +896,20 @@
               }
             ],
             "title": "Allowed Columns"
+          },
+          "allowed_entra_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Entra Groups"
           },
           "approval_status": {
             "anyOf": [
@@ -278,6 +927,71 @@
             ],
             "title": "Approval Status"
           },
+          "auto_warm_top_n": {
+            "anyOf": [
+              {
+                "maximum": 25.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Warm Top N"
+          },
+          "cache_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Enabled"
+          },
+          "cache_max_entry_bytes": {
+            "anyOf": [
+              {
+                "maximum": 10485760.0,
+                "minimum": 1024.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Max Entry Bytes"
+          },
+          "cache_scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "caller_private",
+                  "group_shared"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Scope"
+          },
+          "cache_ttl_seconds": {
+            "anyOf": [
+              {
+                "maximum": 604800.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Ttl Seconds"
+          },
           "classification": {
             "anyOf": [
               {
@@ -294,6 +1008,36 @@
               }
             ],
             "title": "Classification"
+          },
+          "curated_presets": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CuratedQueryPreset"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Curated Presets"
+          },
+          "deprecation_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "deprecated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deprecation Status"
           },
           "description": {
             "anyOf": [
@@ -317,11 +1061,27 @@
             ],
             "title": "Export Enabled"
           },
+          "forced_filters": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forced Filters"
+          },
           "max_export_bytes": {
             "anyOf": [
               {
                 "maximum": 536870912.0,
-                "minimum": 1024.0,
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -334,7 +1094,7 @@
             "anyOf": [
               {
                 "maximum": 1000000.0,
-                "minimum": 1.0,
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -346,7 +1106,7 @@
           "max_page_size": {
             "anyOf": [
               {
-                "maximum": 1000.0,
+                "maximum": 5000.0,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -355,6 +1115,97 @@
               }
             ],
             "title": "Max Page Size"
+          },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "catalog_sync",
+                  "catalog_subset"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Mode"
+          },
+          "permissions_synced_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions Synced At"
+          },
+          "primary_key_column": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Key Column"
+          },
+          "query_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "flexible",
+                  "curated_presets_only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query Mode"
+          },
+          "require_dq_pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Dq Pass"
+          },
+          "sortable_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sortable Columns"
+          },
+          "stale_while_revalidate_seconds": {
+            "anyOf": [
+              {
+                "maximum": 86400.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale While Revalidate Seconds"
           },
           "steward_email": {
             "anyOf": [
@@ -366,19 +1217,244 @@
               }
             ],
             "title": "Steward Email"
+          },
+          "sunset_at": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset At"
+          },
+          "warmup_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warmup Enabled"
+          },
+          "warmup_max_pages": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warmup Max Pages"
+          },
+          "warmup_queries": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WarmupQuerySpec"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warmup Queries"
           }
         },
         "title": "DatasetPolicyUpdateRequest",
         "type": "object"
       },
+      "DatasetSchemaResponse": {
+        "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
+          "cache_enabled": {
+            "default": true,
+            "title": "Cache Enabled",
+            "type": "boolean"
+          },
+          "cache_scope": {
+            "default": "caller_private",
+            "title": "Cache Scope",
+            "type": "string"
+          },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
+          },
+          "catalog_name": {
+            "title": "Catalog Name",
+            "type": "string"
+          },
+          "classification": {
+            "title": "Classification",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/SchemaColumnInfo"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "curated_presets": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Curated Presets",
+            "type": "array"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "deprecation_status": {
+            "default": "active",
+            "title": "Deprecation Status",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "export_enabled": {
+            "default": false,
+            "title": "Export Enabled",
+            "type": "boolean"
+          },
+          "forced_filters_applied": {
+            "default": false,
+            "title": "Forced Filters Applied",
+            "type": "boolean"
+          },
+          "freshness_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshness At"
+          },
+          "max_page_size": {
+            "default": 100,
+            "title": "Max Page Size",
+            "type": "integer"
+          },
+          "primary_key_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Key Column"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "title": "Query Mode",
+            "type": "string"
+          },
+          "schema_name": {
+            "title": "Schema Name",
+            "type": "string"
+          },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "steward_email": {
+            "default": "",
+            "title": "Steward Email",
+            "type": "string"
+          },
+          "sunset_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset At"
+          },
+          "table_name": {
+            "title": "Table Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "catalog_name",
+          "schema_name",
+          "table_name",
+          "classification",
+          "columns"
+        ],
+        "title": "DatasetSchemaResponse",
+        "type": "object"
+      },
       "DatasetSummary": {
         "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
           "allowed_columns": {
             "items": {
               "type": "string"
             },
             "title": "Allowed Columns",
             "type": "array"
+          },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
           },
           "catalog_name": {
             "title": "Catalog Name",
@@ -392,6 +1468,11 @@
             "title": "Dataset Id",
             "type": "string"
           },
+          "deprecation_status": {
+            "default": "active",
+            "title": "Deprecation Status",
+            "type": "string"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -400,13 +1481,58 @@
             "title": "Export Enabled",
             "type": "boolean"
           },
+          "freshness_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshness At"
+          },
           "max_page_size": {
             "title": "Max Page Size",
             "type": "integer"
           },
+          "primary_key_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Key Column"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "title": "Query Mode",
+            "type": "string"
+          },
           "schema_name": {
             "title": "Schema Name",
             "type": "string"
+          },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "sunset_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset At"
           },
           "table_name": {
             "title": "Table Name",
@@ -425,6 +1551,30 @@
           "description"
         ],
         "title": "DatasetSummary",
+        "type": "object"
+      },
+      "DatasetWarmRequest": {
+        "properties": {
+          "dq_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dq Status"
+          },
+          "trigger": {
+            "default": "manual",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "title": "DatasetWarmRequest",
         "type": "object"
       },
       "DeveloperOnboardingResponse": {
@@ -823,8 +1973,121 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "PreflightRequest": {
+        "properties": {
+          "catalog_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Columns"
+          },
+          "catalog_select_principals": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Select Principals"
+          },
+          "dq_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dq Status"
+          },
+          "dry_run": {
+            "default": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "PreflightRequest",
+        "type": "object"
+      },
+      "PublicationRequestCreate": {
+        "properties": {
+          "catalog": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Catalog",
+            "type": "string"
+          },
+          "justification": {
+            "maxLength": 1000,
+            "minLength": 5,
+            "title": "Justification",
+            "type": "string"
+          },
+          "requested_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 250,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Columns"
+          },
+          "schema": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Schema",
+            "type": "string"
+          },
+          "table": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog",
+          "schema",
+          "table",
+          "justification"
+        ],
+        "title": "PublicationRequestCreate",
+        "type": "object"
+      },
       "QuotaConfigResponse": {
         "properties": {
+          "default_query_timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Query Timeout Seconds"
+          },
           "max_bytes_per_query": {
             "title": "Max Bytes Per Query",
             "type": "integer"
@@ -833,9 +2096,31 @@
             "title": "Max Concurrent Exports",
             "type": "integer"
           },
+          "max_concurrent_exports_per_caller": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Exports Per Caller"
+          },
           "max_concurrent_queries": {
             "title": "Max Concurrent Queries",
             "type": "integer"
+          },
+          "max_concurrent_queries_per_caller": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Queries Per Caller"
           },
           "max_rows_per_query": {
             "title": "Max Rows Per Query",
@@ -878,10 +2163,23 @@
       },
       "QuotaUpdateRequest": {
         "properties": {
+          "default_query_timeout_seconds": {
+            "anyOf": [
+              {
+                "maximum": 600.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Query Timeout Seconds"
+          },
           "max_bytes_per_query": {
             "anyOf": [
               {
-                "maximum": 104857600.0,
+                "maximum": 1073741824.0,
                 "minimum": 1024.0,
                 "type": "integer"
               },
@@ -904,6 +2202,19 @@
             ],
             "title": "Max Concurrent Exports"
           },
+          "max_concurrent_exports_per_caller": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Exports Per Caller"
+          },
           "max_concurrent_queries": {
             "anyOf": [
               {
@@ -917,10 +2228,23 @@
             ],
             "title": "Max Concurrent Queries"
           },
+          "max_concurrent_queries_per_caller": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Queries Per Caller"
+          },
           "max_rows_per_query": {
             "anyOf": [
               {
-                "maximum": 10000.0,
+                "maximum": 100000.0,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -965,6 +2289,34 @@
         "title": "QuotaUpdateRequest",
         "type": "object"
       },
+      "SchemaColumnInfo": {
+        "properties": {
+          "data_type": {
+            "default": "STRING",
+            "title": "Data Type",
+            "type": "string"
+          },
+          "is_nullable": {
+            "default": true,
+            "title": "Is Nullable",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pii_hint": {
+            "default": "",
+            "title": "Pii Hint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SchemaColumnInfo",
+        "type": "object"
+      },
       "ServiceStatusResponse": {
         "properties": {
           "checked_at": {
@@ -972,6 +2324,7 @@
             "type": "string"
           },
           "diagnostics_url": {
+            "default": "/health/ready",
             "title": "Diagnostics Url",
             "type": "string"
           },
@@ -980,6 +2333,7 @@
             "type": "string"
           },
           "git_sha": {
+            "default": "unknown",
             "title": "Git Sha",
             "type": "string"
           },
@@ -1015,29 +2369,190 @@
             "type": "string"
           },
           "status": {
-            "enum": [
-              "healthy",
-              "degraded",
-              "unavailable"
-            ],
+            "default": "healthy",
             "title": "Status",
             "type": "string"
           },
           "version": {
+            "default": "1.0.0",
             "title": "Version",
             "type": "string"
           }
         },
         "required": [
           "service",
-          "environment",
-          "version",
-          "git_sha",
-          "status",
-          "checked_at",
-          "diagnostics_url"
+          "environment"
         ],
         "title": "ServiceStatusResponse",
+        "type": "object"
+      },
+      "SortSpec": {
+        "description": "Typed sort clause restricted by approved ``sortable_columns``.",
+        "properties": {
+          "column": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Column",
+            "type": "string"
+          },
+          "direction": {
+            "default": "asc",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Direction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "title": "SortSpec",
+        "type": "object"
+      },
+      "SyncPermissionsRequest": {
+        "properties": {
+          "dataset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Ids"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "permissions_by_dataset": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions By Dataset"
+          }
+        },
+        "title": "SyncPermissionsRequest",
+        "type": "object"
+      },
+      "TableAggregateRequest": {
+        "properties": {
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Group By",
+            "type": "array"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AggregateMetricSpec"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Metrics",
+            "type": "array"
+          }
+        },
+        "required": [
+          "metrics"
+        ],
+        "title": "TableAggregateRequest",
+        "type": "object"
+      },
+      "TableAggregateResponse": {
+        "properties": {
+          "applied_row_filters": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Applied Row Filters",
+            "type": "object"
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Group By",
+            "type": "array"
+          },
+          "masked_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Columns",
+            "type": "array"
+          },
+          "query_id": {
+            "title": "Query Id",
+            "type": "string"
+          },
+          "row_count": {
+            "title": "Row Count",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query_id",
+          "table",
+          "snapshot_id",
+          "group_by",
+          "rows",
+          "row_count"
+        ],
+        "title": "TableAggregateResponse",
         "type": "object"
       },
       "TableQueryRequest": {
@@ -1078,6 +2593,15 @@
             "title": "Filters",
             "type": "array"
           },
+          "order_by": {
+            "description": "Optional sort clauses restricted to approved sortable_columns.",
+            "items": {
+              "$ref": "#/components/schemas/SortSpec"
+            },
+            "maxItems": 5,
+            "title": "Order By",
+            "type": "array"
+          },
           "page_size": {
             "default": 100,
             "description": "Requested page size, bounded by dataset max_page_size and caller quota.",
@@ -1085,6 +2609,20 @@
             "minimum": 1.0,
             "title": "Page Size",
             "type": "integer"
+          },
+          "preset_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Curated preset name (required when query_mode is curated_presets_only).",
+            "title": "Preset Name"
           }
         },
         "title": "TableQueryRequest",
@@ -1171,6 +2709,50 @@
         "title": "TableQueryResponse",
         "type": "object"
       },
+      "TableRecordResponse": {
+        "properties": {
+          "applied_row_filters": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Applied Row Filters",
+            "type": "object"
+          },
+          "masked_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Columns",
+            "type": "array"
+          },
+          "query_id": {
+            "title": "Query Id",
+            "type": "string"
+          },
+          "record": {
+            "additionalProperties": true,
+            "title": "Record",
+            "type": "object"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query_id",
+          "table",
+          "snapshot_id",
+          "record"
+        ],
+        "title": "TableRecordResponse",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -1211,6 +2793,56 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "WarmupQuerySpec": {
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "filters": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "max_pages": {
+            "default": 1,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Max Pages",
+            "type": "integer"
+          },
+          "name": {
+            "default": "default",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "page_size": {
+            "default": 100,
+            "maximum": 5000.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "title": "WarmupQuerySpec",
+        "type": "object"
+      },
       "WorkloadCreateRequest": {
         "properties": {
           "allowed_datasets": {
@@ -1232,10 +2864,16 @@
             "type": "string"
           },
           "name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "status": {
             "default": "active",
@@ -1265,7 +2903,6 @@
           }
         },
         "required": [
-          "name",
           "entra_app_id",
           "uc_principal"
         ],
@@ -1402,6 +3039,17 @@
               }
             ],
             "title": "Uc Principal"
+          },
+          "workload_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workload Id"
           }
         },
         "title": "WorkloadUpdateRequest",
@@ -1533,6 +3181,75 @@
         ]
       }
     },
+    "/api/v1/admin/cache/refresh": {
+      "post": {
+        "operationId": "admin_refresh_cache_api_v1_admin_cache_refresh_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CacheRefreshRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Refresh Cache Api V1 Admin Cache Refresh Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Trigger Blue/Green daily cache refresh & pre-warming (all or selected datasets)",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
+      }
+    },
     "/api/v1/admin/datasets": {
       "get": {
         "operationId": "admin_list_datasets_api_v1_admin_datasets_get",
@@ -1613,6 +3330,132 @@
         "tags": [
           "Management & Onboarding"
         ]
+      },
+      "put": {
+        "operationId": "admin_upsert_dataset_put_api_v1_admin_datasets_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetPolicyCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetPolicyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upsert a dataset policy by body catalog/schema/table",
+        "tags": [
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/sync-permissions": {
+      "post": {
+        "operationId": "admin_sync_permissions_api_v1_admin_datasets_sync_permissions_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SyncPermissionsRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Sync Permissions Api V1 Admin Datasets Sync Permissions Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Synchronize Entra ID SELECT permissions from Data Dictionary catalog and invalidate changed dataset caches",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
       }
     },
     "/api/v1/admin/datasets/{dataset_id}": {
@@ -1679,6 +3522,470 @@
         },
         "summary": "Update or approve/revoke a dataset policy",
         "tags": [
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/cache/hot-queries": {
+      "get": {
+        "operationId": "admin_dataset_hot_queries_api_v1_admin_datasets__dataset_id__cache_hot_queries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 30,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Admin Dataset Hot Queries Api V1 Admin Datasets  Dataset Id  Cache Hot Queries Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List top normalized hot query shapes observed for a dataset",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/cache/invalidate": {
+      "post": {
+        "operationId": "admin_invalidate_dataset_cache_api_v1_admin_datasets__dataset_id__cache_invalidate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Invalidate Dataset Cache Api V1 Admin Datasets  Dataset Id  Cache Invalidate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Invalidate all cached pages for a dataset in O(1) via epoch bump",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/cache/warm": {
+      "post": {
+        "operationId": "admin_warm_dataset_api_v1_admin_datasets__dataset_id__cache_warm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DatasetWarmRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Warm Dataset Api V1 Admin Datasets  Dataset Id  Cache Warm Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pre-warm one dataset into staging epoch and flip atomically",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/onboarding-evidence": {
+      "get": {
+        "operationId": "onboarding_query_evidence_api_v1_admin_datasets__dataset_id__onboarding_evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "correlation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Correlation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "caller_oid",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Caller Oid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "After",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected",
+            "required": true,
+            "schema": {
+              "enum": [
+                "allowed",
+                "denied"
+              ],
+              "title": "Expected",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "columns",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Columns"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Onboarding Query Evidence Api V1 Admin Datasets  Dataset Id  Onboarding Evidence Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify a client query from its audit record",
+        "tags": [
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/preflight": {
+      "post": {
+        "operationId": "admin_preflight_dataset_api_v1_admin_datasets__dataset_id__preflight_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PreflightRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Preflight Dataset Api V1 Admin Datasets  Dataset Id  Preflight Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify dataset policy readiness, schema/columns, Entra ID groups, workloads, cache, and dry-run",
+        "tags": [
+          "Management & Onboarding",
+          "Management & Onboarding"
+        ]
+      }
+    },
+    "/api/v1/admin/datasets/{dataset_id}/try-query": {
+      "post": {
+        "operationId": "admin_try_query_dataset_api_v1_admin_datasets__dataset_id__try_query_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AdminTryQueryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Try Query Dataset Api V1 Admin Datasets  Dataset Id  Try Query Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Execute a bounded admin sample query (max 5 rows) respecting UC grants, masks, and curation rules",
+        "tags": [
+          "Management & Onboarding",
           "Management & Onboarding"
         ]
       }
@@ -1812,6 +4119,24 @@
     "/api/v1/admin/grants": {
       "put": {
         "operationId": "admin_upsert_grant_api_v1_admin_grants_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -1997,6 +4322,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Standard Admin Console service health and metrics status",
@@ -2082,6 +4417,63 @@
           }
         },
         "summary": "Register a managed workload mapping Entra app_id to UC principal",
+        "tags": [
+          "Management & Onboarding"
+        ]
+      },
+      "put": {
+        "operationId": "admin_update_workload_by_body_api_v1_admin_workloads_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkloadUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update or upsert a managed workload registration by body",
         "tags": [
           "Management & Onboarding"
         ]
@@ -2228,6 +4620,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Developer onboarding guide, Entra PKCE settings, and delegated/workload examples",
         "tags": [
           "Management & Onboarding"
@@ -2442,6 +4835,119 @@
         ]
       }
     },
+    "/api/v1/tables/publication-requests": {
+      "post": {
+        "operationId": "request_table_publication_api_v1_tables_publication_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicationRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Request Table Publication Api V1 Tables Publication Requests Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit a self-service API publication request (creates a pending draft policy for Steward review)",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/aggregate": {
+      "post": {
+        "operationId": "aggregate_table_api_v1_tables__catalog___schema___table__aggregate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableAggregateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableAggregateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Execute bounded SQL aggregates (count/sum/avg/min/max) over approved columns",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{catalog}/{schema}/{table}/query": {
       "post": {
         "operationId": "query_table_api_v1_tables__catalog___schema___table__query_post",
@@ -2512,6 +5018,153 @@
         ]
       }
     },
+    "/api/v1/tables/{catalog}/{schema}/{table}/records/{record_id}": {
+      "get": {
+        "operationId": "get_table_record_api_v1_tables__catalog___schema___table__records__record_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "title": "Record Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional comma-separated approved columns",
+            "in": "query",
+            "name": "columns",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional comma-separated approved columns",
+              "title": "Columns"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableRecordResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fetch a single record by configured primary key column",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/schema": {
+      "get": {
+        "operationId": "get_table_schema_api_v1_tables__catalog___schema___table__schema_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetSchemaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect approved schema, types, primary key, sortable columns, and curated presets",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/health/live": {
       "get": {
         "operationId": "liveness_health_live_get",
@@ -2527,6 +5180,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Liveness probe",
         "tags": [
           "Health"
@@ -2548,6 +5202,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Readiness probe",
         "tags": [
           "Health"

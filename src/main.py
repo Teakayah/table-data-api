@@ -20,6 +20,7 @@ from platform_core.middleware import (
     CorrelationIDMiddleware,
     SecurityHeadersMiddleware,
     build_cors_origins,
+    register_brand_asset_routes,
 )
 from platform_core.redis_client import RedisClient
 from platform_core.sync_worker import WarehouseSink
@@ -30,6 +31,7 @@ from src.config import Settings
 from src.exports import ExportService
 from src.governance import GovernanceService
 from src.monitoring import RequestTelemetryMiddleware, monitor_alerts
+from src.query_cache import QueryCacheService
 from src.routers import exports, health, management, tables
 from src.store import StateStore
 from src.swagger import register_swagger_ui
@@ -37,6 +39,18 @@ from src.warehouse import (
     DatabricksStatementExecutor,
     SyntheticUnityCatalogExecutor,
     WarehouseExecutor,
+)
+
+
+_BRAND_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">'
+    '<rect x="4.5" y="6.5" width="55" height="51" rx="1" fill="#FAF7F0" stroke="#14110C" stroke-width="1.5"/>'
+    '<line x1="4.5" y1="19" x2="59.5" y2="19" stroke="#14110C" stroke-width="1.25"/>'
+    '<circle cx="11" cy="12.75" r="2.5" fill="#B8362A"/>'
+    '<line x1="10" y1="28" x2="54" y2="28" stroke="#C9C2B4" stroke-width="1.25"/>'
+    '<line x1="10" y1="36" x2="54" y2="36" stroke="#C9C2B4" stroke-width="1.25"/>'
+    '<line x1="10" y1="44" x2="40" y2="44" stroke="#C9C2B4" stroke-width="1.25"/>'
+    "</svg>"
 )
 
 
@@ -78,7 +92,8 @@ def create_app(
         wh = SyntheticUnityCatalogExecutor(state_store)
 
     validator = token_validator or EntraJWTValidator(
-        tenant_id=cfg.tenant_id, allowed_audiences=(cfg.api_audience,), jwks_uri=cfg.jwks_uri
+        tenant_id=cfg.tenant_id, allowed_audiences=(cfg.api_audience,), jwks_uri=cfg.jwks_uri,
+        client_id=cfg.client_id, client_secret=cfg.client_secret,
     )
     obo = obo_adapter or EntraOBOAdapter(cfg)
     authenticator = Authenticator(cfg, state_store, token_validator=validator)
@@ -125,6 +140,10 @@ def create_app(
     app.state.authenticator = authenticator
     app.state.governance = governance
     app.state.export_service = export_service
+    app.state.query_cache = QueryCacheService(
+        state_store.redis,
+        results_enabled=cfg.warehouse_backend == "synthetic" and not isinstance(wh, DatabricksStatementExecutor),
+    )
 
     @app.exception_handler(HTTPException)
     async def handle_http_error(request: Request, exc: HTTPException) -> Response:
@@ -160,7 +179,14 @@ def create_app(
                 "X-Target-Environment",
                 "Idempotency-Key",
             ],
-            expose_headers=["WWW-Authenticate", "X-Correlation-ID", "Retry-After"],
+            expose_headers=[
+                "WWW-Authenticate",
+                "X-Correlation-ID",
+                "Retry-After",
+                "X-Cache",
+                "X-Cache-Age",
+                "X-Cache-TTL",
+            ],
         )
 
     app.include_router(health.router)
@@ -168,6 +194,11 @@ def create_app(
     app.include_router(exports.router)
     app.include_router(management.router)
     register_swagger_ui(app, enable_mock_auth=cfg.enable_mock_auth)
+    register_brand_asset_routes(
+        app,
+        favicon_path=Path(__file__).resolve().parent / "assets" / "favicon.png",
+        logo_svg=_BRAND_FAVICON_SVG,
+    )
 
     def custom_openapi() -> dict[str, Any]:
         if app.openapi_schema:

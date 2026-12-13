@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 if TYPE_CHECKING:
+    from src.query_cache import QueryCacheService
     from src.store import StateStore
 
 logger = logging.getLogger("uvicorn.error.table_data_api.monitoring")
@@ -29,7 +30,9 @@ _ERROR_LIMIT = 100
 _WINDOW_MINUTES = 5
 _TREND_RETENTION_MINUTES = 60
 _BUCKET_LIMITS_MS = (10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000)
+_CACHE_OUTCOMES = frozenset({"hit_warmed", "hit_ondemand", "miss", "stale", "bypass", "backend_error"})
 _REQUEST_ROUTES = frozenset({
+    ("GET", "/api/v1/tables"),
     ("POST", "/api/v1/tables/{catalog}/{schema}/{table}/query"),
     ("POST", "/api/v1/exports"),
     ("GET", "/api/v1/exports/{job_id}"),
@@ -104,6 +107,246 @@ def _p95(histogram: Counter[int], total: int) -> int | None:
         if rank <= 0:
             return upper
     return None
+
+
+def record_cache_event(
+    redis: RedisClient,
+    *,
+    dataset_id: str,
+    outcome: str,
+    elapsed_ms: float,
+    coalesced: bool = False,
+) -> None:
+    """Record bounded per-dataset query cache outcome and latency bin in Redis."""
+    if outcome not in _CACHE_OUTCOMES:
+        return
+    clean_ds = dataset_id.replace(" ", "_") or "unknown"
+    bucket = int(time.time()) // 60
+    index = f"{_PREFIX}:cache:{bucket}"
+    latency_bin = next((limit for limit in _BUCKET_LIMITS_MS if elapsed_ms <= limit), 0)
+    field = f"{clean_ds} {outcome} {latency_bin} {1 if coalesced else 0}"
+    key = f"{index}:{field}"
+    ttl = 60 * (_TREND_RETENTION_MINUTES + 1)
+    with redis.pipeline() as pipe:
+        pipe.hset(index, field, "1")
+        pipe.incr(key)
+        pipe.expire(key, ttl)
+        pipe.expire(index, ttl)
+        pipe.execute()
+
+
+def _cache_samples(
+    redis: RedisClient, buckets: range,
+) -> list[tuple[int, str, str, int, int, int]]:
+    indexes = [f"{_PREFIX}:cache:{bucket}" for bucket in buckets]
+    with redis.pipeline(transaction=False) as pipe:
+        for index in indexes:
+            pipe.hgetall(index)
+        fields = [
+            (minute, index, field)
+            for minute, index, batch in zip(buckets, indexes, pipe.execute())
+            for field in batch
+        ]
+    if not fields:
+        return []
+    with redis.pipeline(transaction=False) as pipe:
+        for _, index, field in fields:
+            pipe.get(f"{index}:{field}")
+        samples = pipe.execute()
+
+    result: list[tuple[int, str, str, int, int, int]] = []
+    for (minute, _, field), count in zip(fields, samples):
+        if count is None:
+            continue
+        parts = field.split()
+        if len(parts) != 4:
+            continue
+        ds_id, outcome, latency, coalesced_flag = parts
+        result.append((minute, ds_id, outcome, int(latency), int(coalesced_flag), int(count)))
+    return result
+
+
+def _summarize_cache_bucket(samples: list[tuple[int, str, str, int, int, int]]) -> dict[str, Any]:
+    counts: Counter[str] = Counter()
+    coalesced_total = 0
+    hit_lat: Counter[int] = Counter()
+    miss_lat: Counter[int] = Counter()
+    for _, _, outcome, latency, coalesced_flag, count in samples:
+        counts[outcome] += count
+        if coalesced_flag:
+            coalesced_total += count
+        if outcome in {"hit_warmed", "hit_ondemand", "stale"}:
+            hit_lat[latency] += count
+        elif outcome == "miss":
+            miss_lat[latency] += count
+
+    hits_warmed = counts["hit_warmed"]
+    hits_ondemand = counts["hit_ondemand"]
+    stale_hits = counts["stale"]
+    misses = counts["miss"]
+    bypasses = counts["bypass"]
+    backend_errors = counts["backend_error"]
+    hits_total = hits_warmed + hits_ondemand
+    served_from_cache = hits_total + stale_hits
+    eligible = served_from_cache + misses
+    total_requests = eligible + bypasses + backend_errors
+    hit_rate_pct = round(served_from_cache * 100 / eligible, 2) if eligible else 0.0
+    warmup_coverage_pct = round(hits_warmed * 100 / served_from_cache, 2) if served_from_cache else 0.0
+    hit_p95 = _p95(hit_lat, served_from_cache) if served_from_cache else None
+    miss_p95 = _p95(miss_lat, misses) if misses else None
+    latency_saved = (
+        max(0, miss_p95 - hit_p95)
+        if hit_p95 is not None and miss_p95 is not None
+        else None
+    )
+    avoided_queries = served_from_cache + coalesced_total
+    per_query_ms_saved = latency_saved if latency_saved is not None else (250 if avoided_queries > 0 else 0)
+    total_ms_saved = per_query_ms_saved * avoided_queries
+    estimated_warehouse_seconds_saved = round(total_ms_saved / 1000.0, 2)
+    estimated_dbu_saved = round((total_ms_saved / 3_600_000.0) * 4.0, 4)
+    return {
+        "requests": total_requests,
+        "hits_total": hits_total,
+        "hits_warmed": hits_warmed,
+        "hits_ondemand": hits_ondemand,
+        "misses": misses,
+        "stale_hits": stale_hits,
+        "bypasses": bypasses,
+        "backend_errors": backend_errors,
+        "coalesced": coalesced_total,
+        "warehouse_queries_avoided": avoided_queries,
+        "hit_rate_pct": hit_rate_pct,
+        "warmup_coverage_pct": warmup_coverage_pct,
+        "hit_p95_ms": hit_p95,
+        "miss_p95_ms": miss_p95,
+        "latency_saved_ms": latency_saved,
+        "estimated_warehouse_seconds_saved": estimated_warehouse_seconds_saved,
+        "estimated_dbu_saved": estimated_dbu_saved,
+    }
+
+
+def _read_schema_drift(redis: RedisClient) -> dict[str, Any]:
+    raw = redis.get(f"{_PREFIX}:schema_drift")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _cache_trend(
+    samples: list[tuple[int, str, str, int, int, int]],
+    *,
+    minute: int,
+    minutes: int,
+) -> dict[str, Any]:
+    by_bucket: dict[int, list[tuple[int, str, str, int, int, int]]] = defaultdict(list)
+    for sample in samples:
+        if minute - minutes <= sample[0] < minute:
+            by_bucket[sample[0]].append(sample)
+    points: list[dict[str, Any]] = []
+    if samples:
+        start_bucket = max(minute - minutes, min(s[0] for s in samples))
+        for bucket in range(start_bucket, minute):
+            stats = _summarize_cache_bucket(by_bucket.get(bucket, []))
+            points.append({
+                "minute": datetime.fromtimestamp(bucket * 60, timezone.utc).isoformat(),
+                "requests": stats["requests"],
+                "hit_rate_pct": stats["hit_rate_pct"] if stats["requests"] else None,
+                "hit_p95_ms": stats["hit_p95_ms"],
+                "miss_p95_ms": stats["miss_p95_ms"],
+                "warehouse_queries_avoided": stats["warehouse_queries_avoided"],
+            })
+    return {"window_minutes": minutes, "series": points}
+
+
+def cache_metrics(
+    redis: RedisClient,
+    *,
+    datasets: list[dict[str, Any]],
+    query_cache: QueryCacheService,
+    trend_minutes: int | None = None,
+) -> dict[str, Any]:
+    """Build global, per-dataset, warmup, and trend telemetry for the query cache."""
+    end = int(time.time()) // 60 + 1
+    samples = _cache_samples(redis, range(end - _TREND_RETENTION_MINUTES, end))
+    global_summary = _summarize_cache_bucket(samples)
+
+    by_dataset: dict[str, list[tuple[int, str, str, int, int, int]]] = defaultdict(list)
+    for sample in samples:
+        by_dataset[sample[1]].append(sample)
+
+    total_entries = 0
+    total_bytes = 0
+    schema_drift = _read_schema_drift(redis)
+    per_dataset: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for pol in datasets:
+        ds_id = pol["dataset_id"]
+        seen_ids.add(ds_id)
+        footprint = query_cache.get_dataset_footprint(ds_id)
+        total_entries += footprint["entries"]
+        total_bytes += footprint["bytes"]
+        ds_warm = query_cache.get_dataset_warmup_summary(ds_id) or {}
+        ds_stats = _summarize_cache_bucket(by_dataset.get(ds_id, []))
+        per_dataset.append({
+            "dataset_id": ds_id,
+            "permission_mode": pol.get("permission_mode", "catalog_sync"),
+            "cache_enabled": bool(pol.get("cache_enabled", True)),
+            "cache_scope": pol.get("cache_scope", "caller_private"),
+            "cache_ttl_seconds": int(pol.get("cache_ttl_seconds") or 0),
+            "warmup_enabled": bool(pol.get("warmup_enabled", False)),
+            "auto_warm_top_n": int(pol.get("auto_warm_top_n") or 0),
+            "require_dq_pass": bool(pol.get("require_dq_pass", False)),
+            "active_epoch": query_cache.get_active_epoch(ds_id),
+            "cached_entries": footprint["entries"],
+            "cached_bytes": footprint["bytes"],
+            "warmup_status": ds_warm.get("status", "idle"),
+            "dq_status": ds_warm.get("dq_status"),
+            "warmup_pages": ds_warm.get("pages_warmed", 0),
+            "warmup_completed_at": ds_warm.get("completed_at"),
+            "schema_drift": ds_id in schema_drift,
+            **ds_stats,
+        })
+
+    for ds_id, ds_samples in sorted(by_dataset.items()):
+        if ds_id in seen_ids:
+            continue
+        ds_stats = _summarize_cache_bucket(ds_samples)
+        per_dataset.append({
+            "dataset_id": ds_id,
+            "permission_mode": "unknown",
+            "cache_enabled": True,
+            "cache_scope": "unknown",
+            "cache_ttl_seconds": 0,
+            "warmup_enabled": False,
+            "auto_warm_top_n": 0,
+            "require_dq_pass": False,
+            "active_epoch": query_cache.get_active_epoch(ds_id),
+            "cached_entries": 0,
+            "cached_bytes": 0,
+            "warmup_status": "idle",
+            "dq_status": None,
+            "warmup_pages": 0,
+            "warmup_completed_at": None,
+            "schema_drift": ds_id in schema_drift,
+            **ds_stats,
+        })
+
+    global_summary["total_cached_entries"] = total_entries
+    global_summary["total_cached_bytes"] = total_bytes
+    out: dict[str, Any] = {
+        "cache_summary": global_summary,
+        "dataset_cache_metrics": per_dataset,
+        "warmup_summary": query_cache.get_last_warmup_summary(),
+        "schema_drift_datasets": schema_drift,
+        "dq_held_datasets": [d["dataset_id"] for d in per_dataset if d["warmup_status"] == "held_dq_failed"],
+    }
+    if trend_minutes is not None:
+        out["cache_trend"] = _cache_trend(samples, minute=end - 1, minutes=trend_minutes)
+    return out
 
 
 def _traffic(redis: RedisClient, buckets: range) -> list[dict[str, Any]]:
@@ -222,6 +465,76 @@ def _elapsed_check(signal: str, seconds: float, threshold: int) -> dict[str, Any
     }
 
 
+def _observe_cache_and_drift_alerts(
+    store: StateStore, redis: RedisClient, *, minute: int, now: datetime,
+) -> dict[str, Any]:
+    """Compute cache hit-rate, backend error, warmup failure/overdue, and schema drift alerts."""
+    observed: dict[str, Any] = {}
+    recent_cache = _cache_samples(redis, range(minute - _WINDOW_MINUTES, minute + 1))
+    cache_window = _summarize_cache_bucket(recent_cache)
+    cache_eligible = cache_window["hits_total"] + cache_window["stale_hits"] + cache_window["misses"]
+    if cache_eligible >= 20 and cache_window["hit_rate_pct"] < 25.0:
+        observed["cache_hit_rate_low"] = {
+            "hit_rate_pct": cache_window["hit_rate_pct"],
+            "minimum_hit_rate_pct": 25.0,
+            "eligible_requests": cache_eligible,
+        }
+    if cache_window["backend_errors"] >= 5:
+        observed["cache_backend_bypass"] = {
+            "backend_errors": cache_window["backend_errors"],
+            "minimum_errors": 5,
+        }
+    raw_warm = redis.get(f"{_PREFIX.replace(':monitor', ':qcache')}:warmup:last")
+    if raw_warm:
+        try:
+            warm_summary = json.loads(raw_warm)
+            if warm_summary.get("status") in {"failed", "partial_failure"}:
+                observed["warmup_failed"] = {
+                    "status": warm_summary["status"],
+                    "completed_at": warm_summary.get("completed_at"),
+                }
+        except ValueError:
+            pass
+
+    overdue_datasets: list[str] = []
+    held_dq_datasets: list[str] = []
+    for pol in store.list_dataset_policies(approval_status="approved"):
+        if not (pol.get("warmup_enabled") and pol.get("cache_scope") == "group_shared"):
+            continue
+        ds_id = pol["dataset_id"]
+        raw_ds_warm = redis.get(f"{_PREFIX.replace(':monitor', ':qcache')}:warmup:ds:{ds_id}")
+        if not raw_ds_warm:
+            continue
+        try:
+            ds_warm = json.loads(raw_ds_warm)
+        except ValueError:
+            continue
+        if ds_warm.get("status") == "held_dq_failed":
+            held_dq_datasets.append(ds_id)
+        completed_at = ds_warm.get("completed_at")
+        if completed_at:
+            try:
+                completed_dt = datetime.fromisoformat(str(completed_at))
+                if (now - completed_dt).total_seconds() >= 93600:
+                    overdue_datasets.append(ds_id)
+            except ValueError:
+                pass
+    if overdue_datasets or held_dq_datasets:
+        observed["warmup_overdue"] = {
+            "overdue_datasets": overdue_datasets,
+            "held_dq_datasets": held_dq_datasets,
+            "threshold_hours": 26,
+        }
+
+    schema_drift = _read_schema_drift(redis)
+    if schema_drift:
+        observed["schema_drift_detected"] = {
+            "datasets": sorted(schema_drift.keys()),
+            "details": schema_drift,
+        }
+    return observed
+
+
 def evaluate_alerts(store: StateStore, *, exports_enabled: bool, now: datetime) -> None:
     """Evaluate once per minute across replicas and log transitions for log-based alerting."""
     redis = store.redis
@@ -266,6 +579,7 @@ def evaluate_alerts(store: StateStore, *, exports_enabled: bool, now: datetime) 
             "minimum_errors": 5, "minimum_error_rate": 10,
             "routes": {route: [earlier[route], latest[route]] for route in routes},
         }
+    observed.update(_observe_cache_and_drift_alerts(store, redis, minute=minute, now=now))
 
     key = f"{_PREFIX}:alerts"
     saved = redis.get(key)

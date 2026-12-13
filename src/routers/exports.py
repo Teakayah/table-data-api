@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
+from platform_core.middleware import resolve_request_correlation_id
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.auth import CallerIdentity, require_data_caller
@@ -43,7 +43,7 @@ class ExportJobResponse(BaseModel):
 
 
 def _get_correlation_id(request: Request) -> str:
-    return getattr(request.state, "correlation_id", None) or request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
+    return resolve_request_correlation_id(request)
 
 
 @router.post(

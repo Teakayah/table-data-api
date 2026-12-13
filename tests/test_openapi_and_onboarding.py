@@ -53,15 +53,22 @@ def test_swagger_ui_and_developer_onboarding(client: TestClient) -> None:
     assert docs_resp.status_code == 200
     assert "usePkceWithAuthorizationCodeGrant" in docs_resp.text
 
+    client.app.state.settings.api_audience = "33333333-3333-3333-3333-333333333333"
+    client.app.state.settings.api_scope_uri = "api://governed-table-data"
     onboarding = client.get("/api/v1/developer/onboarding")
     assert onboarding.status_code == 200
     body = onboarding.json()
     assert body["service"] == "table-data-api"
     assert body["databricks_obo_target"] == "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
-    assert body["entra_auth"]["delegated_scope"].endswith("/TableData.Read")
+    assert body["entra_auth"]["api_audience"] == "33333333-3333-3333-3333-333333333333"
+    assert body["entra_auth"]["delegated_scope"] == "api://governed-table-data/TableData.Read"
+    assert body["entra_auth"]["workload_token_scope"] == "api://governed-table-data/.default"
     assert body["entra_auth"]["workload_app_role"] == "TableData.Workload.Read"
     assert "curl" in body["delegated_human_example"]
-    assert "python" in body["managed_workload_example"]
+    example = body["managed_workload_example"]["python"]
+    assert "api://governed-table-data/.default" in example and "/api/v1/tables" in example
+    assert "/api/v1/exports" not in onboarding.text
+    compile(example, "<managed workload onboarding example>", "exec")
 
 
 def test_swagger_ui_loads_its_assets_from_the_api_origin(client: TestClient) -> None:
@@ -90,3 +97,14 @@ def test_swagger_ui_loads_its_assets_from_the_api_origin(client: TestClient) -> 
     initializer = client.get("/docs-assets/swagger-init.js").text
     assert "validatorUrl: null" in initializer
     assert client.get("/health/live").headers["content-security-policy"] == DEFAULT_CSP
+
+
+def test_swagger_marks_only_public_operations_as_anonymous(client: TestClient) -> None:
+    contract = client.get("/openapi.json").json()
+    for path in ("/health/live", "/health/ready", "/api/v1/developer/onboarding"):
+        assert contract["paths"][path]["get"]["security"] == []
+        assert client.get(path).status_code == 200
+
+    tables = contract["paths"]["/api/v1/tables"]["get"]
+    assert {"BearerAuth": []} in tables.get("security", contract["security"])
+    assert client.get("/api/v1/tables").status_code == 401

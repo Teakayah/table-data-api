@@ -8,3 +8,15 @@ ContainerLogV2
 | where AlertState in ('firing', 'resolved') and isnotempty(AlertCode)
 | extend AlertDetails = parse_json(Details)
 | project TimeGenerated, PodNamespace, PodName, AlertCode, AlertState, ActiveSince = tostring(AlertDetails.since), AlertDetails
+
+// Filter for query cache degradation, daily warmup overdue/failures, or schema drift (firing incidents):
+//   - cache_hit_rate_low: overall cache hit rate dropped below configured threshold
+//   - cache_backend_bypass: Redis read/write errors bypassed query cache
+//   - warmup_failed: scheduled or post-ETL Blue/Green pre-warming failed
+//   - warmup_overdue: group-shared warmup exceeded 26h or was held by failed DQ gate
+//   - schema_drift_detected: approved/pinned dataset columns are missing upstream
+// ContainerLogV2
+// | where _ResourceId =~ clusterResource and PodNamespace == apiNamespace
+// | parse tostring(LogMessage) with * 'table_data_api_alert code=' AlertCode ' state=' AlertState ' details=' Details
+// | where AlertState == 'firing' and AlertCode in ('cache_hit_rate_low', 'cache_backend_bypass', 'warmup_failed', 'warmup_overdue', 'schema_drift_detected')
+// | project TimeGenerated, PodName, AlertCode, Details = parse_json(Details)

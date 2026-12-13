@@ -97,7 +97,10 @@ class Settings:
     per_caller_max_concurrency: int = 4
     query_timeout_seconds: int = 30
     rate_limit_per_minute: int = 1000
+    permission_sync_interval_seconds: int = 3600
     seed_default_policies: bool = True
+    data_dictionary_url: str = ""
+    data_dictionary_scope: str = ""
 
     # CORS
     allowed_origins: list[str] = field(default_factory=list)
@@ -117,19 +120,7 @@ class Settings:
     def obo_token_url(self) -> str:
         return f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
 
-    def validate_startup(self) -> None:
-        """Fail closed if required security configuration is missing or unsafe."""
-        valid_envs = {"development", "staging", "production"}
-        if self.environment not in valid_envs:
-            raise ConfigError(
-                f"Invalid ENVIRONMENT={self.environment!r}; must be one of {sorted(valid_envs)}"
-            )
-
-        if self.environment != "development" and self.enable_mock_auth:
-            raise ConfigError(
-                f"ENABLE_MOCK_AUTH=true is forbidden when ENVIRONMENT={self.environment!r}"
-            )
-
+    def _validate_auth_and_secrets(self) -> None:
         if not self.is_mock_auth_active:
             if not self.tenant_id or not self.tenant_id.strip():
                 raise ConfigError("TENANT_ID is required outside development mock auth mode.")
@@ -140,6 +131,7 @@ class Settings:
                     "CURSOR_SIGNING_SECRET must be explicitly configured outside development mock auth mode."
                 )
 
+    def _validate_transport_and_redis(self) -> None:
         if self.environment != "development" and "*" in self.allowed_origins:
             raise ConfigError("Wildcard CORS origin '*' is forbidden outside development.")
 
@@ -155,31 +147,57 @@ class Settings:
                     "REDIS_URL must use authenticated Redis over TLS (rediss://) outside development."
                 )
 
+    def _validate_databricks_settings(self) -> None:
+        if not self.databricks_host or not self.databricks_warehouse_id:
+            raise ConfigError(
+                "DATABRICKS_HOST and DATABRICKS_WAREHOUSE_ID are required when WAREHOUSE_BACKEND=databricks."
+            )
+        if not self.is_mock_auth_active and (not self.client_id or not self.client_secret):
+            raise ConfigError(
+                "CLIENT_ID and CLIENT_SECRET are required for Entra OBO when WAREHOUSE_BACKEND=databricks."
+            )
+        host = urlsplit(self.databricks_host)
+        if host.scheme != "https" or not host.hostname or any(
+            (host.username, host.password, host.query, host.path, host.fragment)
+        ):
+            raise ConfigError("DATABRICKS_HOST must be an HTTPS workspace origin.")
+        for source_oid, databricks_client_id in self.databricks_workload_client_ids.items():
+            try:
+                if str(UUID(source_oid)) != source_oid or str(UUID(databricks_client_id)) != databricks_client_id:
+                    raise ValueError("Expected canonical UUIDs.")
+            except (ValueError, TypeError, AttributeError):
+                raise ConfigError("Databricks workload mappings must contain canonical UUIDs.") from None
+        if len(set(self.databricks_workload_client_ids.values())) != len(self.databricks_workload_client_ids):
+            raise ConfigError("Each Entra workload must have a distinct Databricks principal.")
+
+    def validate_startup(self) -> None:
+        """Fail closed if required security configuration is missing or unsafe."""
+        valid_envs = {"development", "staging", "production"}
+        if self.environment not in valid_envs:
+            raise ConfigError(
+                f"Invalid ENVIRONMENT={self.environment!r}; must be one of {sorted(valid_envs)}"
+            )
+        if self.environment != "development" and self.enable_mock_auth:
+            raise ConfigError(
+                f"ENABLE_MOCK_AUTH=true is forbidden when ENVIRONMENT={self.environment!r}"
+            )
+
+        self._validate_auth_and_secrets()
+        self._validate_transport_and_redis()
+
         if self.warehouse_backend not in {"synthetic", "databricks"}:
             raise ConfigError(f"Invalid WAREHOUSE_BACKEND={self.warehouse_backend!r}")
-
         if self.warehouse_backend == "databricks":
-            if not self.databricks_host or not self.databricks_warehouse_id:
-                raise ConfigError(
-                    "DATABRICKS_HOST and DATABRICKS_WAREHOUSE_ID are required when WAREHOUSE_BACKEND=databricks."
-                )
-            if not self.is_mock_auth_active and (not self.client_id or not self.client_secret):
-                raise ConfigError(
-                    "CLIENT_ID and CLIENT_SECRET are required for Entra OBO when WAREHOUSE_BACKEND=databricks."
-                )
-            host = urlsplit(self.databricks_host)
-            if host.scheme != "https" or not host.hostname or any(
-                (host.username, host.password, host.query, host.path, host.fragment)
+            self._validate_databricks_settings()
+        if self.data_dictionary_url:
+            origin = urlsplit(self.data_dictionary_url)
+            schemes = {"http", "https"} if self.is_mock_auth_active else {"https"}
+            if origin.scheme not in schemes or not origin.hostname or any(
+                (origin.username, origin.password, origin.path, origin.query, origin.fragment)
             ):
-                raise ConfigError("DATABRICKS_HOST must be an HTTPS workspace origin.")
-            for source_oid, databricks_client_id in self.databricks_workload_client_ids.items():
-                try:
-                    if str(UUID(source_oid)) != source_oid or str(UUID(databricks_client_id)) != databricks_client_id:
-                        raise ValueError("Expected canonical UUIDs.")
-                except (ValueError, TypeError, AttributeError):
-                    raise ConfigError("Databricks workload mappings must contain canonical UUIDs.") from None
-            if len(set(self.databricks_workload_client_ids.values())) != len(self.databricks_workload_client_ids):
-                raise ConfigError("Each Entra workload must have a distinct Databricks principal.")
+                raise ConfigError("DATA_DICTIONARY_URL must be a service origin using HTTPS outside mock development.")
+            if not self.is_mock_auth_active and not (self.data_dictionary_scope and self.client_id and self.client_secret):
+                raise ConfigError("Dictionary sync requires DATA_DICTIONARY_SCOPE and Table Data API OBO credentials.")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -239,7 +257,10 @@ class Settings:
             per_caller_max_concurrency=int(os.getenv("PER_CALLER_MAX_CONCURRENCY", "4")),
             query_timeout_seconds=int(os.getenv("QUERY_TIMEOUT_SECONDS", "30")),
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "1000")),
+            permission_sync_interval_seconds=int(os.getenv("PERMISSION_SYNC_INTERVAL_SECONDS", "3600")),
             seed_default_policies=_parse_bool(os.getenv("SEED_DEFAULT_POLICIES"), default=env == "development"),
+            data_dictionary_url=os.getenv("DATA_DICTIONARY_URL", "").strip().rstrip("/"),
+            data_dictionary_scope=os.getenv("DATA_DICTIONARY_SCOPE", "").strip(),
             allowed_origins=_parse_origins(os.getenv("ALLOWED_ORIGINS"), env),
         )
         settings.validate_startup()

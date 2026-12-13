@@ -1,0 +1,47 @@
+// Set these values for the target APIM instance and Admin Console environment.
+let gatewayResource = '<apim-resource-id>';
+let apiName = 'table-data-api-v1';
+let consoleOrigin = 'https://admin-console.example.com';
+let consoleEnvironment = 'staging';
+// Leave empty for all recent failures. Paste X-Correlation-ID to look up one request.
+let supportId = '';
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(1h) and _ResourceId =~ gatewayResource
+| where ApiId =~ apiName or ApiId startswith strcat(apiName, ';rev=')
+| extend RequestId = coalesce(
+    tostring(ResponseHeaders['X-Correlation-ID'][0]),
+    tostring(ResponseHeaders['x-correlation-id'][0]),
+    tostring(ResponseHeaders['X-Correlation-ID']),
+    tostring(ResponseHeaders['x-correlation-id']),
+    CorrelationId)
+| extend CacheOutcome = coalesce(
+    tostring(ResponseHeaders['X-Cache'][0]),
+    tostring(ResponseHeaders['x-cache'][0]),
+    tostring(ResponseHeaders['X-Cache']),
+    tostring(ResponseHeaders['x-cache']),
+    '')
+| extend CacheAgeSeconds = coalesce(
+    tostring(ResponseHeaders['X-Cache-Age'][0]),
+    tostring(ResponseHeaders['x-cache-age'][0]),
+    tostring(ResponseHeaders['X-Cache-Age']),
+    tostring(ResponseHeaders['x-cache-age']),
+    '')
+| extend DataFreshness = coalesce(
+    tostring(ResponseHeaders['X-Data-Freshness'][0]),
+    tostring(ResponseHeaders['x-data-freshness'][0]),
+    tostring(ResponseHeaders['X-Data-Freshness']),
+    tostring(ResponseHeaders['x-data-freshness']),
+    '')
+| where iff(isempty(supportId), ResponseCode >= 400 or ResponseCode == 304, RequestId == supportId or CorrelationId == supportId)
+| extend FailureSource = case(
+    ResponseCode == 304, 'NotModified',
+    BackendResponseCode >= 400, 'Backend',
+    ResponseCode in (401, 403, 429) and coalesce(BackendResponseCode, 0) == 0, 'Gateway',
+    ResponseCode >= 400 and coalesce(BackendResponseCode, 0) == 0, 'No backend response',
+    ResponseCode >= 400, 'Gateway',
+    'None')
+| extend AdminConsole = strcat(consoleOrigin, '/?view=api_monitor&env=', url_encode(consoleEnvironment),
+    '&correlation_id=', url_encode(RequestId))
+| project TimeGenerated, ApiId, ApiRevision, OperationId, Method, ResponseCode,
+    BackendResponseCode, FailureSource, CacheOutcome, CacheAgeSeconds, DataFreshness, TotalTime, BackendTime, RequestId, AdminConsole
+| order by TimeGenerated desc

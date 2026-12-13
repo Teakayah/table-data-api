@@ -13,22 +13,27 @@ Azure API Management (apim/policy-table-data-api.xml)
         │
         ▼
 Table Data API (FastAPI replicas — src/main.py + platform_core.middleware)
-  ├─ src/auth.py          EntraJWTValidator (PyJWT[crypto]), OBO & Workload Federation, RBAC
-  ├─ src/governance.py    Dataset policy, column allowlist, concurrency/rate-limit admission
-  ├─ src/cursors.py       HMAC-SHA256 signed pagination cursors
-  ├─ src/warehouse.py     DatabricksStatementExecutor & SyntheticUnityCatalogExecutor (DuckDB)
-  └─ src/routers/         tables, exports, management (platform_core.admin), health
+  ├─ src/auth.py                 EntraJWTValidator (PyJWT[crypto]), OBO & Workload Federation, RBAC
+  ├─ src/governance.py           Dataset policy, column allowlist, concurrency/rate-limit admission
+  ├─ src/cursors.py              HMAC-SHA256 signed pagination cursors & canonical cache fingerprints
+  ├─ src/query_cache.py          Permission-safe Redis query cache, SWR, Blue/Green epochs
+  ├─ src/cache_warmup.py         Deduplicated daily warmup spec builder & DQ-gated refresh status
+  ├─ src/warehouse*.py           warehouse_sql, warehouse_synthetic (DuckDB), warehouse_databricks (SQL Statement API)
+  └─ src/routers/                tables, tables_{conditional,curation}, exports, management_{datasets,workloads,cache,preflight}, health
         │
         ├──► Mandatory Redis (TLS + Auth + AOF — platform_core.redis_client)
         │      • Table Data API Redis namespace with write-behind overlay and outbox (WriteBehindStore)
-        │      • Ephemeral active_executions leases, rate limits, IdempotencyGuard, queue:export_jobs
+        │      • Query result cache (v2 epochs), active_executions leases, rate limits, IdempotencyGuard, queues
         │
         ├──► Read-Only DuckDB Snapshot (platform_core.db.ReadOnlyDuckDBManager)
         │      • Generation-tracked snapshot merged with Redis overlay (SnapshotOutOfDate auto-swap)
         ▲
         │
-Export & Sync Workers (src/worker.py + platform_core.sync_worker.PlatformSyncWorker)
-  • Export worker pops queue:export_jobs, enforces UC grants & caps, writes JSONL/CSV to EXPORT_DIR
+Export, Warmup & Drift Workers (src/worker.py + platform_core.sync_worker.PlatformSyncWorker)
+  • Worker drains queue:export_jobs & queue:cache_warmup and polls DATA_DICTIONARY_URL for Entra/schema drift
+  • DatabricksStatementExecutor executes both /query and /aggregate live via /api/2.0/sql/statements
+  • SyntheticUnityCatalogExecutor & SQL compiler block sorting/grouping/aggregating UC-masked columns (403)
+  • Management routes expose admin-only POST /api/v1/admin/datasets/{dataset_id}/try-query (excluded from APIM)
   • PlatformSyncWorker drains table-data-api:stream:pending_sync to the warehouse, publishes a snapshot, and prunes confirmed revisions
 ```
 

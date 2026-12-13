@@ -1,0 +1,1880 @@
+{
+  "components": {
+    "schemas": {
+      "AggregateMetricSpec": {
+        "description": "Typed aggregate metric specification (parameterized, zero raw SQL).",
+        "properties": {
+          "alias": {
+            "maxLength": 128,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Alias",
+            "type": "string"
+          },
+          "column": {
+            "maxLength": 128,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Column",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "count",
+              "sum",
+              "avg",
+              "min",
+              "max"
+            ],
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "AggregateMetricSpec",
+        "type": "object"
+      },
+      "DatasetSchemaResponse": {
+        "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
+          "cache_enabled": {
+            "default": true,
+            "title": "Cache Enabled",
+            "type": "boolean"
+          },
+          "cache_scope": {
+            "default": "caller_private",
+            "title": "Cache Scope",
+            "type": "string"
+          },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
+          },
+          "catalog_name": {
+            "title": "Catalog Name",
+            "type": "string"
+          },
+          "classification": {
+            "title": "Classification",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/SchemaColumnInfo"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "curated_presets": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Curated Presets",
+            "type": "array"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "deprecation_status": {
+            "default": "active",
+            "title": "Deprecation Status",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "export_enabled": {
+            "default": false,
+            "title": "Export Enabled",
+            "type": "boolean"
+          },
+          "forced_filters_applied": {
+            "default": false,
+            "title": "Forced Filters Applied",
+            "type": "boolean"
+          },
+          "freshness_at": {
+            "nullable": true,
+            "title": "Freshness At",
+            "type": "string"
+          },
+          "max_page_size": {
+            "default": 100,
+            "title": "Max Page Size",
+            "type": "integer"
+          },
+          "primary_key_column": {
+            "nullable": true,
+            "title": "Primary Key Column",
+            "type": "string"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "title": "Query Mode",
+            "type": "string"
+          },
+          "schema_name": {
+            "title": "Schema Name",
+            "type": "string"
+          },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "steward_email": {
+            "default": "",
+            "title": "Steward Email",
+            "type": "string"
+          },
+          "sunset_at": {
+            "nullable": true,
+            "title": "Sunset At",
+            "type": "string"
+          },
+          "table_name": {
+            "title": "Table Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "catalog_name",
+          "schema_name",
+          "table_name",
+          "classification",
+          "columns"
+        ],
+        "title": "DatasetSchemaResponse",
+        "type": "object"
+      },
+      "DatasetSummary": {
+        "properties": {
+          "allow_aggregates": {
+            "default": false,
+            "title": "Allow Aggregates",
+            "type": "boolean"
+          },
+          "allow_pk_lookup": {
+            "default": false,
+            "title": "Allow Pk Lookup",
+            "type": "boolean"
+          },
+          "allow_sorting": {
+            "default": true,
+            "title": "Allow Sorting",
+            "type": "boolean"
+          },
+          "allowed_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Columns",
+            "type": "array"
+          },
+          "cache_ttl_seconds": {
+            "default": 86400,
+            "title": "Cache Ttl Seconds",
+            "type": "integer"
+          },
+          "catalog_name": {
+            "title": "Catalog Name",
+            "type": "string"
+          },
+          "classification": {
+            "title": "Classification",
+            "type": "string"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "deprecation_status": {
+            "default": "active",
+            "title": "Deprecation Status",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "export_enabled": {
+            "title": "Export Enabled",
+            "type": "boolean"
+          },
+          "freshness_at": {
+            "nullable": true,
+            "title": "Freshness At",
+            "type": "string"
+          },
+          "max_page_size": {
+            "title": "Max Page Size",
+            "type": "integer"
+          },
+          "primary_key_column": {
+            "nullable": true,
+            "title": "Primary Key Column",
+            "type": "string"
+          },
+          "query_mode": {
+            "default": "flexible",
+            "title": "Query Mode",
+            "type": "string"
+          },
+          "schema_name": {
+            "title": "Schema Name",
+            "type": "string"
+          },
+          "sortable_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sortable Columns",
+            "type": "array"
+          },
+          "sunset_at": {
+            "nullable": true,
+            "title": "Sunset At",
+            "type": "string"
+          },
+          "table_name": {
+            "title": "Table Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "catalog_name",
+          "schema_name",
+          "table_name",
+          "classification",
+          "allowed_columns",
+          "max_page_size",
+          "export_enabled",
+          "description"
+        ],
+        "title": "DatasetSummary",
+        "type": "object"
+      },
+      "FilterCondition": {
+        "description": "Typed structured filter AST node (never raw SQL).",
+        "properties": {
+          "column": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Column",
+            "type": "string"
+          },
+          "op": {
+            "$ref": "#/components/schemas/FilterOperator"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "column",
+          "op",
+          "value"
+        ],
+        "title": "FilterCondition",
+        "type": "object"
+      },
+      "FilterOperator": {
+        "enum": [
+          "eq",
+          "neq",
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "in",
+          "contains"
+        ],
+        "title": "FilterOperator",
+        "type": "string"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "SchemaColumnInfo": {
+        "properties": {
+          "data_type": {
+            "default": "STRING",
+            "title": "Data Type",
+            "type": "string"
+          },
+          "is_nullable": {
+            "default": true,
+            "title": "Is Nullable",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pii_hint": {
+            "default": "",
+            "title": "Pii Hint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SchemaColumnInfo",
+        "type": "object"
+      },
+      "SortSpec": {
+        "description": "Typed sort clause restricted by approved ``sortable_columns``.",
+        "properties": {
+          "column": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Column",
+            "type": "string"
+          },
+          "direction": {
+            "default": "asc",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Direction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "title": "SortSpec",
+        "type": "object"
+      },
+      "TableAggregateRequest": {
+        "properties": {
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Group By",
+            "type": "array"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AggregateMetricSpec"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Metrics",
+            "type": "array"
+          }
+        },
+        "required": [
+          "metrics"
+        ],
+        "title": "TableAggregateRequest",
+        "type": "object"
+      },
+      "TableAggregateResponse": {
+        "properties": {
+          "applied_row_filters": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Applied Row Filters",
+            "type": "object"
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Group By",
+            "type": "array"
+          },
+          "masked_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Columns",
+            "type": "array"
+          },
+          "query_id": {
+            "title": "Query Id",
+            "type": "string"
+          },
+          "row_count": {
+            "title": "Row Count",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query_id",
+          "table",
+          "snapshot_id",
+          "group_by",
+          "rows",
+          "row_count"
+        ],
+        "title": "TableAggregateResponse",
+        "type": "object"
+      },
+      "TableQueryRequest": {
+        "properties": {
+          "columns": {
+            "description": "Approved column projection list; defaults to all policy-allowed columns.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "title": "Columns",
+            "type": "array"
+          },
+          "cursor": {
+            "description": "HMAC-SHA256 signed opaque cursor from previous page.",
+            "nullable": true,
+            "title": "Cursor",
+            "type": "string"
+          },
+          "filters": {
+            "description": "Typed structured filter AST (parameterized, zero raw SQL).",
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            },
+            "maxItems": 25,
+            "title": "Filters",
+            "type": "array"
+          },
+          "order_by": {
+            "description": "Optional sort clauses restricted to approved sortable_columns.",
+            "items": {
+              "$ref": "#/components/schemas/SortSpec"
+            },
+            "maxItems": 5,
+            "title": "Order By",
+            "type": "array"
+          },
+          "page_size": {
+            "default": 100,
+            "description": "Requested page size, bounded by dataset max_page_size and caller quota.",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "preset_name": {
+            "description": "Curated preset name (required when query_mode is curated_presets_only).",
+            "maxLength": 128,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Preset Name",
+            "type": "string"
+          }
+        },
+        "title": "TableQueryRequest",
+        "type": "object"
+      },
+      "TableQueryResponse": {
+        "properties": {
+          "applied_row_filters": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Applied Row Filters",
+            "type": "object"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "masked_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Columns",
+            "type": "array"
+          },
+          "next_cursor": {
+            "nullable": true,
+            "title": "Next Cursor",
+            "type": "string"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "query_id": {
+            "title": "Query Id",
+            "type": "string"
+          },
+          "row_count": {
+            "title": "Row Count",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query_id",
+          "table",
+          "snapshot_id",
+          "columns",
+          "rows",
+          "row_count",
+          "page_size",
+          "has_more"
+        ],
+        "title": "TableQueryResponse",
+        "type": "object"
+      },
+      "TableRecordResponse": {
+        "properties": {
+          "applied_row_filters": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Applied Row Filters",
+            "type": "object"
+          },
+          "masked_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Columns",
+            "type": "array"
+          },
+          "query_id": {
+            "title": "Query Id",
+            "type": "string"
+          },
+          "record": {
+            "additionalProperties": true,
+            "title": "Record",
+            "type": "object"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query_id",
+          "table",
+          "snapshot_id",
+          "record"
+        ],
+        "title": "TableRecordResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "list-tables-200": {
+        "items": {
+          "$ref": "#/components/schemas/DatasetSummary"
+        },
+        "title": "Response List Tables Api V1 Tables Get",
+        "type": "array"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Discover and query approved Unity Catalog datasets. Responses reflect the calling identity's dataset permissions, row filters, and column masks.",
+    "title": "Table Data API",
+    "version": "v1"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/v1/tables": {
+      "get": {
+        "operationId": "list-tables",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/list-tables-200"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or a Conditional Access claims challenge.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the required scope, workload role, or dataset permission.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Gateway or API request limit exceeded. Honor Retry-After when present.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The service or a required dependency is unavailable.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List approved datasets",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/aggregate": {
+      "post": {
+        "operationId": "aggregate-table",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional weak ETag for conditional validation (returns 304 Not Modified when unchanged).",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "group_by": [
+                  "department"
+                ],
+                "limit": 50,
+                "metrics": [
+                  {
+                    "alias": "row_cnt",
+                    "op": "count"
+                  }
+                ]
+              },
+              "schema": {
+                "$ref": "#/components/schemas/TableAggregateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableAggregateResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified \u2014 cached entity still matches the caller's ETag.",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request filter, sort, preset, or pagination cursor is invalid.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or a Conditional Access claims challenge.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the required scope, workload role, or dataset permission.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The result exceeds the query byte cap. Reduce the page size or columns.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Gateway or API request limit exceeded. Honor Retry-After when present.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The service or a required dependency is unavailable.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Execute bounded SQL aggregates (count/sum/avg/min/max) over approved columns",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/query": {
+      "post": {
+        "operationId": "query-table",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional weak ETag for conditional validation (returns 304 Not Modified when unchanged).",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "columns": [
+                  "transaction_id",
+                  "amount"
+                ],
+                "filters": [
+                  {
+                    "column": "region",
+                    "op": "eq",
+                    "value": "NA"
+                  }
+                ],
+                "page_size": 50
+              },
+              "schema": {
+                "$ref": "#/components/schemas/TableQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableQueryResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified \u2014 cached entity still matches the caller's ETag.",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request filter, sort, preset, or pagination cursor is invalid.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or a Conditional Access claims challenge.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the required scope, workload role, or dataset permission.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The result exceeds the query byte cap. Reduce the page size or columns.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Gateway or API request limit exceeded. Honor Retry-After when present.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The service or a required dependency is unavailable.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Query a governed Unity Catalog table with column projection, structured filters, and signed cursor pagination",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/records/{record_id}": {
+      "get": {
+        "operationId": "get-table-record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "title": "Record Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional comma-separated approved columns",
+            "in": "query",
+            "name": "columns",
+            "required": false,
+            "schema": {
+              "description": "Optional comma-separated approved columns",
+              "nullable": true,
+              "title": "Columns",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional weak ETag for conditional validation (returns 304 Not Modified when unchanged).",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableRecordResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified \u2014 cached entity still matches the caller's ETag.",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "Cache outcome (HIT, MISS, STALE, BYPASS).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-Age": {
+                "description": "Age in seconds of the cached query result.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache-TTL": {
+                "description": "Remaining cache TTL in seconds.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid primary-key identifier for this dataset.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or a Conditional Access claims challenge.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the required scope, workload role, or dataset permission.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found for the authorized caller.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Gateway or API request limit exceeded. Honor Retry-After when present.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The service or a required dependency is unavailable.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Fetch a single record by configured primary key column",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{catalog}/{schema}/{table}/schema": {
+      "get": {
+        "operationId": "get-table-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "catalog",
+            "required": true,
+            "schema": {
+              "title": "Catalog",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "title": "Schema",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "title": "Table",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional weak ETag for conditional validation (returns 304 Not Modified when unchanged).",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetSchemaResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified \u2014 cached entity still matches the caller's ETag.",
+            "headers": {
+              "Deprecation": {
+                "description": "Set to true when the dataset is deprecated.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag bound to dataset epoch and canonical request shape.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sunset": {
+                "description": "HTTP-date / ISO sunset timestamp when scheduled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Data-Freshness": {
+                "description": "UTC timestamp of latest verified daily warmup or snapshot.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or a Conditional Access claims challenge.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the required scope, workload role, or dataset permission.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Gateway or API request limit exceeded. Honor Retry-After when present.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The service or a required dependency is unavailable.",
+            "headers": {
+              "X-Correlation-ID": {
+                "description": "Request ID for support and audit lookup.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Inspect approved schema, types, primary key, sortable columns, and curated presets",
+        "tags": [
+          "Tables"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

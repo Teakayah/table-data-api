@@ -269,6 +269,7 @@ def test_conditional_access_returns_configured_claims_challenge(tmp_db_and_expor
             }
             assert {name.strip() for name in response.headers["Access-Control-Expose-Headers"].split(",")} == {
                 "WWW-Authenticate", "X-Correlation-ID", "Retry-After",
+                "X-Cache", "X-Cache-Age", "X-Cache-TTL",
             }
             assert request(client, endpoint, scope, auth_context=context, roles=roles).status_code == 200
 
@@ -449,3 +450,64 @@ def test_workload_identity_allowed_vs_unmapped_and_disallowed_table(client: Test
         json={"columns": ["customer_id"], "page_size": 5},
     )
     assert r_denied.status_code == 403
+
+
+def test_entra_id_group_enforcement_for_discovery_and_query(client: TestClient) -> None:
+    admin_hdrs = {"Authorization": "Bearer mock-api-steward", "X-Target-Environment": "development"}
+
+    # Finance human only sees finance-authorized datasets (not research clinical_trials)
+    r_fin = client.get("/api/v1/tables", headers={"Authorization": "Bearer mock-human-finance"})
+    assert r_fin.status_code == 200
+    fin_ids = {d["dataset_id"] for d in r_fin.json()}
+    assert "prod_catalog.finance.gl_transactions" in fin_ids
+    assert "prod_catalog.research.clinical_trials" not in fin_ids
+
+    # Research human cannot query finance dataset even before UC execution
+    r_cross = client.post(
+        "/api/v1/tables/prod_catalog/finance/gl_transactions/query",
+        headers={"Authorization": "Bearer mock-human-research"},
+        json={"columns": ["transaction_id"], "page_size": 5},
+    )
+    assert r_cross.status_code == 403
+    assert "Entra ID groups" in r_cross.json()["detail"]
+
+    # Policy with empty allowed_entra_groups fails closed for human callers
+    r_empty = client.post(
+        "/api/v1/admin/datasets",
+        headers=admin_hdrs,
+        json={
+            "catalog_name": "prod_catalog",
+            "schema_name": "finance",
+            "table_name": "closed_dataset",
+            "classification": "restricted",
+            "allowed_columns": ["id"],
+            "approval_status": "approved",
+            "allowed_entra_groups": [],
+        },
+    )
+    assert r_empty.status_code == 201
+    assert client.post(
+        "/api/v1/tables/prod_catalog/finance/closed_dataset/query",
+        headers={"Authorization": "Bearer mock-human-finance"},
+        json={"columns": ["id"], "page_size": 5},
+    ).status_code == 403
+
+    # SELECT_ALL_USERS unlocks discovery for any authenticated human caller
+    r_pub = client.post(
+        "/api/v1/admin/datasets",
+        headers=admin_hdrs,
+        json={
+            "catalog_name": "prod_catalog",
+            "schema_name": "research",
+            "table_name": "public_metrics",
+            "classification": "public",
+            "allowed_columns": ["id"],
+            "approval_status": "approved",
+            "permission_mode": "catalog_sync",
+            "allowed_entra_groups": ["SELECT_ALL_USERS"],
+        },
+    )
+    assert r_pub.status_code == 201
+    r_denied_list = client.get("/api/v1/tables", headers={"Authorization": "Bearer mock-human-denied"})
+    assert r_denied_list.status_code == 200
+    assert {d["dataset_id"] for d in r_denied_list.json()} == {"prod_catalog.research.public_metrics"}

@@ -18,7 +18,7 @@ class HealthResponse(BaseModel):
     store_ok: bool
 
 
-@router.get("/health/live", response_model=HealthResponse, summary="Liveness probe")
+@router.get("/health/live", response_model=HealthResponse, summary="Liveness probe", openapi_extra={"security": []})
 async def liveness(request: Request) -> HealthResponse:
     settings = request.app.state.settings
     return HealthResponse(
@@ -30,7 +30,7 @@ async def liveness(request: Request) -> HealthResponse:
     )
 
 
-@router.get("/health/ready", response_model=HealthResponse, summary="Readiness probe")
+@router.get("/health/ready", response_model=HealthResponse, summary="Readiness probe", openapi_extra={"security": []})
 async def readiness(request: Request, response: Response) -> HealthResponse:
     settings = request.app.state.settings
     store = request.app.state.store

@@ -2,248 +2,60 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
-from platform_core.admin import AuditEvent, ServiceStatus, validate_target_environment
-from pydantic import BaseModel, Field
 
-from src.auth import (
-    OPERATOR_ROLES,
-    READER_ADMIN_ROLES,
-    STEWARD_APPROVER_ROLES,
-    CallerIdentity,
-    require_admin_roles,
+from src.auth import OPERATOR_ROLES, READER_ADMIN_ROLES, STEWARD_APPROVER_ROLES, CallerIdentity, require_admin_roles
+from src.governance import validate_identifier
+from src.monitoring import cache_metrics, incident_feed, read_worker_progress, request_metrics
+from src.routers import management_cache, management_datasets, management_preflight, management_workloads
+from src.routers.management_common import (
+    _correlation_id,
+    _enforce_target_environment,
+    _run_idempotent,
 )
-from src.monitoring import incident_feed, read_worker_progress, request_metrics
-from src.store import utc_iso, utc_now
+from src.schemas.management import (
+    AuditEventResponse,
+    DatasetPolicyCreateRequest,
+    DatasetPolicyResponse,
+    DatasetPolicyUpdateRequest,
+    DeveloperOnboardingResponse,
+    GrantUpsertRequest,
+    QuotaConfigResponse,
+    QuotaUpdateRequest,
+    ServiceStatusResponse,
+    WorkloadCreateRequest,
+    WorkloadResponse,
+    WorkloadUpdateRequest,
+)
+from src.store import parse_utc, utc_iso, utc_now
+from src.store_constants import _json_load_dict
+
+__all__ = [
+    "AuditEventResponse",
+    "DatasetPolicyCreateRequest",
+    "DatasetPolicyResponse",
+    "DatasetPolicyUpdateRequest",
+    "DeveloperOnboardingResponse",
+    "GrantUpsertRequest",
+    "QuotaConfigResponse",
+    "QuotaUpdateRequest",
+    "ServiceStatusResponse",
+    "WorkloadCreateRequest",
+    "WorkloadResponse",
+    "WorkloadUpdateRequest",
+    "_correlation_id",
+    "_enforce_target_environment",
+    "_run_idempotent",
+    "router",
+]
 
 router = APIRouter(tags=["Management & Onboarding"])
-
-
-# ------------------------------------------------------------------
-# Pydantic Schemas
-# ------------------------------------------------------------------
-class ServiceStatusResponse(ServiceStatus):
-    pass
-
-
-class AuditEventResponse(AuditEvent):
-    pass
-
-
-class DatasetPolicyCreateRequest(BaseModel):
-    catalog_name: str | None = Field(default=None, min_length=1, max_length=128)
-    schema_name: str | None = Field(default=None, min_length=1, max_length=128)
-    table_name: str | None = Field(default=None, min_length=1, max_length=128)
-    catalog: str | None = Field(default=None, min_length=1, max_length=128)
-    schema_alias: str | None = Field(default=None, alias="schema", min_length=1, max_length=128)
-    table: str | None = Field(default=None, min_length=1, max_length=128)
-    classification: Literal["public", "internal", "restricted", "confidential"] = "internal"
-    allowed_columns: list[str] = Field(default_factory=list)
-    max_page_size: int = Field(default=100, ge=1, le=5000)
-    export_enabled: bool = True
-    max_export_rows: int = Field(default=50000, ge=0, le=1000000)
-    max_export_bytes: int = Field(default=10485760, ge=0, le=536870912)
-    approval_status: Literal["pending", "approved", "revoked"] | None = None
-    status: Literal["pending", "approved", "revoked"] | None = None
-    description: str = ""
-    steward_email: str = ""
-
-    model_config = {"populate_by_name": True}
-
-    def resolved_fields(self) -> dict[str, Any]:
-        cat = self.catalog_name or self.catalog
-        sch = self.schema_name or self.schema_alias
-        tbl = self.table_name or self.table
-        if not cat or not sch or not tbl:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="catalog_name/catalog, schema_name/schema, and table_name/table are required",
-            )
-        return {
-            "catalog_name": cat,
-            "schema_name": sch,
-            "table_name": tbl,
-            "classification": self.classification,
-            "allowed_columns": list(self.allowed_columns),
-            "max_page_size": self.max_page_size,
-            "export_enabled": self.export_enabled,
-            "max_export_rows": self.max_export_rows,
-            "max_export_bytes": self.max_export_bytes,
-            "approval_status": self.approval_status or self.status or "pending",
-            "description": self.description,
-            "steward_email": self.steward_email,
-        }
-
-
-class DatasetPolicyUpdateRequest(BaseModel):
-    classification: Literal["public", "internal", "restricted", "confidential"] | None = None
-    allowed_columns: list[str] | None = Field(default=None, min_length=1)
-    max_page_size: int | None = Field(default=None, ge=1, le=1000)
-    export_enabled: bool | None = None
-    max_export_rows: int | None = Field(default=None, ge=1, le=1000000)
-    max_export_bytes: int | None = Field(default=None, ge=1024, le=536870912)
-    approval_status: Literal["pending", "approved", "revoked"] | None = None
-    description: str | None = None
-    steward_email: str | None = None
-
-
-class DatasetPolicyResponse(BaseModel):
-    dataset_id: str
-    catalog_name: str
-    schema_name: str
-    table_name: str
-    classification: str
-    allowed_columns: list[str]
-    max_page_size: int
-    export_enabled: bool
-    max_export_rows: int
-    max_export_bytes: int
-    approval_status: str
-    description: str
-    steward_email: str
-    updated_by: str
-    updated_at: str
-
-
-class WorkloadCreateRequest(BaseModel):
-    workload_id: str | None = None
-    name: str | None = Field(default=None, max_length=128)
-    entra_app_id: str = Field(..., min_length=1, max_length=128)
-    uc_principal: str = Field(..., min_length=1, max_length=128)
-    allowed_datasets: list[str] = Field(default_factory=list)
-    status: Literal["active", "revoked"] = "active"
-    description: str = ""
-
-
-class WorkloadUpdateRequest(BaseModel):
-    workload_id: str | None = None
-    name: str | None = None
-    entra_app_id: str | None = None
-    uc_principal: str | None = None
-    allowed_datasets: list[str] | None = None
-    status: Literal["active", "revoked"] | None = None
-    description: str | None = None
-
-
-class WorkloadResponse(BaseModel):
-    workload_id: str
-    name: str
-    entra_app_id: str
-    uc_principal: str
-    allowed_datasets: list[str]
-    status: str
-    description: str
-    created_by: str
-    updated_at: str
-
-
-class QuotaConfigResponse(BaseModel):
-    scope: str
-    max_concurrent_queries: int
-    max_concurrent_exports: int
-    max_rows_per_query: int
-    max_bytes_per_query: int
-    query_timeout_seconds: int
-    warehouse_max_concurrency: int
-    updated_by: str
-    updated_at: str
-    max_concurrent_queries_per_caller: int | None = None
-    max_concurrent_exports_per_caller: int | None = None
-    default_query_timeout_seconds: int | None = None
-
-
-class QuotaUpdateRequest(BaseModel):
-    scope: str = "default"
-    max_concurrent_queries: int | None = Field(default=None, ge=1, le=100)
-    max_concurrent_exports: int | None = Field(default=None, ge=1, le=50)
-    max_rows_per_query: int | None = Field(default=None, ge=1, le=100000)
-    max_bytes_per_query: int | None = Field(default=None, ge=1024, le=1073741824)
-    query_timeout_seconds: int | None = Field(default=None, ge=1, le=600)
-    warehouse_max_concurrency: int | None = Field(default=None, ge=1, le=500)
-    max_concurrent_queries_per_caller: int | None = Field(default=None, ge=1, le=100)
-    max_concurrent_exports_per_caller: int | None = Field(default=None, ge=1, le=50)
-    default_query_timeout_seconds: int | None = Field(default=None, ge=1, le=600)
-
-
-class GrantUpsertRequest(BaseModel):
-    principal: str = Field(..., min_length=1, max_length=128)
-    dataset_id: str = Field(..., min_length=1, max_length=386)
-    privilege: Literal["SELECT"] = "SELECT"
-    row_filter: dict[str, list[Any]] = Field(default_factory=dict)
-    masked_columns: list[str] = Field(default_factory=list)
-    status: Literal["active", "revoked"] = "active"
-
-
-class DeveloperOnboardingResponse(BaseModel):
-    service: str
-    version: str
-    openapi_url: str
-    swagger_ui_url: str
-    entra_auth: dict[str, Any]
-    databricks_obo_target: str
-    onboarding_steps: list[str]
-    delegated_human_example: dict[str, Any]
-    managed_workload_example: dict[str, Any]
-
-
-# ------------------------------------------------------------------
-# Helpers: Correlation ID, Target Environment Guard, Idempotency
-# ------------------------------------------------------------------
-def _correlation_id(request: Request, response: Response) -> str:
-    cid = (
-        getattr(request.state, "correlation_id", None)
-        or request.headers.get("X-Correlation-ID")
-        or str(uuid.uuid4())
-    )
-    response.headers["X-Correlation-ID"] = cid
-    return cid
-
-
-def _enforce_target_environment(
-    request: Request,
-    *,
-    required: bool,
-) -> str:
-    settings = request.app.state.settings
-    return validate_target_environment(
-        request.headers.get("X-Target-Environment"),
-        expected_env=settings.environment,
-        required=required,
-    )
-
-
-def _run_idempotent(
-    request: Request,
-    response: Response,
-    *,
-    actor_oid: str,
-    action: str,
-    idempotency_key: str | None,
-    payload: Any,
-    operation: Any,
-) -> Any:
-    guard = request.app.state.store.idempotency_guard
-    executed = False
-
-    def _wrapped() -> tuple[int, Any]:
-        nonlocal executed
-        executed = True
-        return operation()
-
-    result = guard.execute(
-        _wrapped,
-        actor=actor_oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-    )
-    if idempotency_key and not executed:
-        response.status_code = result["status_code"]
-        response.headers["X-Idempotency-Replayed"] = "true"
-    return result["body"]
+router.include_router(management_preflight.router)
+router.include_router(management_datasets.router)
+router.include_router(management_workloads.router)
+router.include_router(management_cache.router)
 
 
 # ------------------------------------------------------------------
@@ -253,10 +65,13 @@ def _run_idempotent(
     "/api/v1/developer/onboarding",
     response_model=DeveloperOnboardingResponse,
     summary="Developer onboarding guide, Entra PKCE settings, and delegated/workload examples",
+    openapi_extra={"security": []},
 )
 async def developer_onboarding(request: Request) -> DeveloperOnboardingResponse:
     settings = request.app.state.settings
     audience = settings.api_audience or "api://table-data-api"
+    scope_uri = (settings.api_scope_uri or audience).rstrip("/")
+    workload_scope = f"{scope_uri}/.default"
     tenant_id = settings.tenant_id or "<ENTRA_TENANT_ID>"
     return DeveloperOnboardingResponse(
         service=settings.service_name,
@@ -266,47 +81,55 @@ async def developer_onboarding(request: Request) -> DeveloperOnboardingResponse:
         entra_auth={
             "tenant_id": tenant_id,
             "api_audience": audience,
+            "api_scope_uri": scope_uri,
             "pkce_client_id": settings.entra_pkce_client_id or "<SPA_OR_SWAGGER_PKCE_CLIENT_ID>",
             "authorization_url": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/authorize",
             "token_url": f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
-            "delegated_scope": f"{settings.api_scope_uri or audience}/TableData.Read",
+            "delegated_scope": f"{scope_uri}/TableData.Read",
             "workload_app_role": "TableData.Workload.Read",
+            "workload_token_scope": workload_scope,
             "mfa_required": bool(settings.required_auth_context or settings.require_mfa_amr),
         },
         databricks_obo_target=settings.databricks_resource_id,
         onboarding_steps=[
-            "1. Request dataset approval from an API Steward / Access Approver via Admin Console.",
-            "2. For interactive apps/users: acquire an Entra delegated token with scope TableData.Read (MFA enforced if configured).",
-            "3. For backend services/pipelines: register Entra App / Managed Identity in /api/v1/admin/workloads with TableData.Workload.Read app role and least-privilege UC principal.",
-            "4. Call POST /api/v1/tables/{catalog}/{schema}/{table}/query via APIM gateway or private service URL, using signed next_cursor for pagination.",
-            "5. For full datasets, call POST /api/v1/exports with Idempotency-Key and poll/download before TTL expiry.",
+            "Request dataset approval from an API Steward or Access Approver in Admin Console.",
+            "Interactive callers acquire a delegated TableData.Read token and complete Conditional Access if required.",
+            "Workload owners request the TableData.Workload.Read role and an approved Unity Catalog workload mapping in Admin Console.",
+            "List approved datasets, then query a table through your APIM base URL. Reuse next_cursor with the same query parameters.",
+            "For support, save the X-Correlation-ID response header and the environment.",
         ],
         delegated_human_example={
             "description": "Delegated human query with structured filter AST",
             "curl": (
-                "curl -X POST https://api.example.com/table-data/api/v1/tables/prod_catalog/finance/gl_transactions/query \\\n"
-                "  -H 'Authorization: Bearer <ENTRA_DELEGATED_JWT>' \\\n"
+                'curl -X POST "${TABLE_DATA_API_BASE_URL}/api/v1/tables/<catalog>/<schema>/<table>/query" \\\n'
+                '  -H "Authorization: Bearer ${TABLE_DATA_DELEGATED_TOKEN}" \\\n'
+                '  -H "Ocp-Apim-Subscription-Key: ${TABLE_DATA_APIM_SUBSCRIPTION_KEY}" \\\n'
                 "  -H 'Content-Type: application/json' \\\n"
                 "  -d '{\"columns\":[\"transaction_id\",\"department\",\"amount\"],\"filters\":[{\"column\":\"region\",\"op\":\"eq\",\"value\":\"NA\"}],\"page_size\":50}'"
             ),
         },
         managed_workload_example={
-            "description": "Managed Identity / Service Principal asynchronous CSV export",
+            "description": "List approved datasets using an Azure managed identity",
             "python": (
+                "import os\n"
                 "import httpx\n"
-                "token = acquire_mi_token(resource='api://table-data-api')\n"
-                "resp = httpx.post(\n"
-                "    'https://api.example.com/table-data/api/v1/exports',\n"
-                "    headers={'Authorization': f'Bearer {token}', 'Idempotency-Key': 'etl-run-2026-12-01'},\n"
-                "    json={'catalog': 'prod_catalog', 'schema': 'finance', 'table': 'gl_transactions', 'format': 'csv'},\n"
-                ")\n"
+                "from azure.identity import ManagedIdentityCredential\n\n"
+                "credential = ManagedIdentityCredential(client_id=os.getenv('AZURE_CLIENT_ID'))\n"
+                f"token = credential.get_token({workload_scope!r}).token\n"
+                "base_url = os.environ['TABLE_DATA_API_BASE_URL'].rstrip('/')\n"
+                "headers = {'Authorization': f'Bearer {token}'}\n"
+                "if key := os.getenv('TABLE_DATA_APIM_SUBSCRIPTION_KEY'):\n"
+                "    headers['Ocp-Apim-Subscription-Key'] = key\n"
+                "response = httpx.get(f'{base_url}/api/v1/tables', headers=headers, timeout=30)\n"
+                "print('Correlation ID:', response.headers.get('X-Correlation-ID'))\n"
+                "response.raise_for_status()\n"
             ),
         },
     )
 
 
 # ------------------------------------------------------------------
-# Scoped Admin Endpoints
+# Scoped Admin Status, Audit & Export Operations Endpoints
 # ------------------------------------------------------------------
 @router.get(
     "/api/v1/admin/status",
@@ -334,9 +157,22 @@ def admin_status(
             service_status = "degraded"
             snapshot_at, sync_at, export_at = read_worker_progress(store.redis)
             last_snapshot = snapshot_at or store.db_manager.watermark_iso
+            parsed_trend = int(trend_minutes) if trend_minutes else None
+            qcache = getattr(request.app.state, "query_cache", None)
+            cache_telemetry = (
+                cache_metrics(
+                    store.redis,
+                    datasets=store.list_dataset_policies(),
+                    query_cache=qcache,
+                    trend_minutes=parsed_trend,
+                )
+                if qcache is not None
+                else {}
+            )
             metrics = {
                 **store.get_metrics_snapshot(),
-                **request_metrics(store.redis, trend_minutes=int(trend_minutes) if trend_minutes else None),
+                **request_metrics(store.redis, trend_minutes=parsed_trend),
+                **cache_telemetry,
                 "sync_worker_at": sync_at,
                 "export_worker_at": export_at,
             }
@@ -387,465 +223,72 @@ async def admin_audit(
     return [AuditEventResponse(**e) for e in events]
 
 
-@router.get(
-    "/api/v1/admin/datasets",
-    response_model=list[DatasetPolicyResponse],
-    summary="List all dataset policies",
-)
-async def admin_list_datasets(
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(READER_ADMIN_ROLES)),
-) -> list[DatasetPolicyResponse]:
-    _correlation_id(request, response)
-    _enforce_target_environment(request, required=False)
-    return [DatasetPolicyResponse(**d) for d in request.app.state.store.list_dataset_policies()]
-
-
-@router.post(
-    "/api/v1/admin/datasets",
-    response_model=DatasetPolicyResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Create or register a dataset policy",
-)
-async def admin_create_dataset(
-    body: DatasetPolicyCreateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> DatasetPolicyResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = "POST:/api/v1/admin/datasets"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        resolved = body.resolved_fields()
-        dataset_id = f"{resolved['catalog_name']}.{resolved['schema_name']}.{resolved['table_name']}"
-        created = store.upsert_dataset_policy(
-            {
-                **resolved,
-                "dataset_id": dataset_id,
-                "updated_by": caller.email,
-            }
-        )
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.dataset.upsert",
-            resource=dataset_id,
-            table_full_name=dataset_id,
-            outcome="success",
-            details={"approval_status": created["approval_status"], "classification": created["classification"]},
-        )
-        return status.HTTP_201_CREATED, created
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return DatasetPolicyResponse(**result)
-
-
-@router.put(
-    "/api/v1/admin/datasets",
-    response_model=DatasetPolicyResponse,
-    summary="Upsert a dataset policy by body catalog/schema/table",
-)
-async def admin_upsert_dataset_put(
-    body: DatasetPolicyCreateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> DatasetPolicyResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    resolved = body.resolved_fields()
-    dataset_id = f"{resolved['catalog_name']}.{resolved['schema_name']}.{resolved['table_name']}"
-    action = f"PUT:/api/v1/admin/datasets:{dataset_id}"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        existing = store.get_dataset_policy(dataset_id) or {}
-        if not resolved["allowed_columns"] and existing.get("allowed_columns"):
-            resolved["allowed_columns"] = existing["allowed_columns"]
-        updated = store.upsert_dataset_policy(
-            {
-                **existing,
-                **resolved,
-                "dataset_id": dataset_id,
-                "updated_by": caller.email,
-            }
-        )
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.dataset.update",
-            resource=dataset_id,
-            table_full_name=dataset_id,
-            outcome="success",
-            details={"approval_status": updated["approval_status"]},
-        )
-        return status.HTTP_200_OK, updated
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return DatasetPolicyResponse(**result)
-
-
-@router.put(
-    "/api/v1/admin/datasets/{dataset_id}",
-    response_model=DatasetPolicyResponse,
-    summary="Update or approve/revoke a dataset policy",
-)
-async def admin_update_dataset(
+@router.get("/api/v1/admin/datasets/{dataset_id}/onboarding-evidence", summary="Verify a client query from its audit record")
+async def onboarding_query_evidence(
     dataset_id: str,
-    body: DatasetPolicyUpdateRequest,
     request: Request,
     response: Response,
+    correlation_id: str = Query(pattern=r"^[A-Za-z0-9._-]{1,128}$"),
+    caller_oid: str = Query(pattern=r"^[A-Za-z0-9._-]{1,128}$"),
+    after: str = Query(max_length=64),
+    expected: Literal["allowed", "denied"] = Query(),
+    app_id: str | None = Query(default=None, max_length=128),
+    group_id: str | None = Query(default=None, max_length=128),
+    columns: list[str] | None = Query(default=None, max_length=100),
     caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> DatasetPolicyResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = f"PUT:/api/v1/admin/datasets/{dataset_id}"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        existing = store.get_dataset_policy(dataset_id)
-        if not existing:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
-        updates = {k: v for k, v in payload.items() if v is not None}
-        merged = {**existing, **updates, "updated_by": caller.email}
-        updated = store.upsert_dataset_policy(merged)
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.dataset.update",
-            resource=dataset_id,
-            table_full_name=dataset_id,
-            outcome="success",
-            details={"approval_status": updated["approval_status"]},
-        )
-        return status.HTTP_200_OK, updated
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return DatasetPolicyResponse(**result)
-
-
-@router.get(
-    "/api/v1/admin/workloads",
-    response_model=list[WorkloadResponse],
-    summary="List registered managed workloads",
-)
-async def admin_list_workloads(
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(READER_ADMIN_ROLES)),
-) -> list[WorkloadResponse]:
-    _correlation_id(request, response)
-    _enforce_target_environment(request, required=False)
-    return [WorkloadResponse(**w) for w in request.app.state.store.list_workloads()]
-
-
-@router.post(
-    "/api/v1/admin/workloads",
-    response_model=WorkloadResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Register a managed workload mapping Entra app_id to UC principal",
-)
-async def admin_create_workload(
-    body: WorkloadCreateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> WorkloadResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = "POST:/api/v1/admin/workloads"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        wl_data = dict(payload)
-        if not wl_data.get("name"):
-            wl_data["name"] = body.uc_principal or body.entra_app_id
-        created = store.upsert_workload({**wl_data, "created_by": caller.email})
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.workload.create",
-            resource=created["workload_id"],
-            outcome="success",
-            details={"entra_app_id": created["entra_app_id"], "uc_principal": created["uc_principal"]},
-        )
-        return status.HTTP_201_CREATED, created
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return WorkloadResponse(**result)
-
-
-@router.put(
-    "/api/v1/admin/workloads",
-    response_model=WorkloadResponse,
-    summary="Update or upsert a managed workload registration by body",
-)
-async def admin_update_workload_by_body(
-    body: WorkloadUpdateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> WorkloadResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = "PUT:/api/v1/admin/workloads"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        existing = None
-        if body.workload_id:
-            existing = store.get_workload(body.workload_id)
-        if existing is None and body.entra_app_id:
-            existing = store.get_workload_by_app_id(body.entra_app_id)
-        if existing is None:
-            if not body.entra_app_id or not body.uc_principal:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-            existing = {"created_by": caller.email, "name": body.name or body.uc_principal}
-
-        updates = {k: v for k, v in payload.items() if v is not None}
-        updated = store.upsert_workload({**existing, **updates})
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.workload.update",
-            resource=updated["workload_id"],
-            outcome="success",
-            details={"status": updated["status"]},
-        )
-        return status.HTTP_200_OK, updated
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return WorkloadResponse(**result)
-
-
-@router.put(
-    "/api/v1/admin/workloads/{workload_id}",
-    response_model=WorkloadResponse,
-    summary="Update or revoke a managed workload registration",
-)
-async def admin_update_workload(
-    workload_id: str,
-    body: WorkloadUpdateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> WorkloadResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = f"PUT:/api/v1/admin/workloads/{workload_id}"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        existing = store.get_workload(workload_id)
-        if not existing:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-        updates = {k: v for k, v in payload.items() if v is not None}
-        updated = store.upsert_workload({**existing, **updates})
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.workload.update",
-            resource=workload_id,
-            outcome="success",
-            details={"status": updated["status"]},
-        )
-        return status.HTTP_200_OK, updated
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return WorkloadResponse(**result)
-
-
-@router.delete(
-    "/api/v1/admin/workloads/{workload_id}",
-    summary="Delete a managed workload registration",
-)
-async def admin_delete_workload(
-    workload_id: str,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = f"DELETE:/api/v1/admin/workloads/{workload_id}"
-    payload = {"workload_id": workload_id}
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        deleted = store.delete_workload(workload_id)
-        if not deleted:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workload not found")
-        res = {"deleted": True, "workload_id": workload_id}
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.workload.delete",
-            resource=workload_id,
-            outcome="success",
-        )
-        return status.HTTP_200_OK, res
-
-    return _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-
-
-def _quota_response(raw: dict[str, Any]) -> QuotaConfigResponse:
-    return QuotaConfigResponse(
-        **raw,
-        max_concurrent_queries_per_caller=raw["max_concurrent_queries"],
-        max_concurrent_exports_per_caller=raw["max_concurrent_exports"],
-        default_query_timeout_seconds=raw["query_timeout_seconds"],
-    )
-
-
-@router.get(
-    "/api/v1/admin/quotas",
-    response_model=QuotaConfigResponse,
-    summary="Read active query and export quotas",
-)
-async def admin_get_quotas(
-    request: Request,
-    response: Response,
-    scope: str = Query(default="default"),
-    caller: CallerIdentity = Depends(require_admin_roles(READER_ADMIN_ROLES)),
-) -> QuotaConfigResponse:
     _correlation_id(request, response)
     _enforce_target_environment(request, required=False)
-    return _quota_response(request.app.state.store.get_quotas(scope))
+    parts = dataset_id.split(".")
+    if len(parts) != 3:
+        raise HTTPException(400, "Invalid dataset identifier.")
+    for part in parts:
+        validate_identifier(part)
+    try:
+        cutoff = parse_utc(after)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid verification start time.") from exc
+    if cutoff is None:
+        raise HTTPException(422, "Verification start time is required.")
+    if expected == "allowed" and (bool(app_id) == bool(group_id) or not columns):
+        raise HTTPException(422, "Choose an Entra group or workload app and a column projection.")
 
-
-@router.put(
-    "/api/v1/admin/quotas",
-    response_model=QuotaConfigResponse,
-    summary="Update query and export concurrency/row/byte quotas",
-)
-async def admin_update_quotas(
-    body: QuotaUpdateRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> QuotaConfigResponse:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
     store = request.app.state.store
-    governance = request.app.state.governance
-    action = "PUT:/api/v1/admin/quotas"
-    payload = body.model_dump(mode="json")
-
-    def _op() -> tuple[int, dict[str, Any]]:
-        raw_updates = {k: v for k, v in payload.items() if v is not None and k != "scope"}
-        alias_map = {
-            "max_concurrent_queries_per_caller": "max_concurrent_queries",
-            "max_concurrent_exports_per_caller": "max_concurrent_exports",
-            "default_query_timeout_seconds": "query_timeout_seconds",
-        }
-        updates: dict[str, Any] = {}
-        for k, v in raw_updates.items():
-            canonical_k = alias_map.get(k, k)
-            if canonical_k not in updates or k == canonical_k:
-                updates[canonical_k] = v
-
-        updated = store.update_quotas(updates, updated_by=caller.email, scope=body.scope)
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.quotas.update",
-            resource=body.scope,
-            outcome="success",
-            details=updates,
+    policy = store.get_dataset_policy(dataset_id)
+    if not policy or policy["approval_status"] != "approved":
+        raise HTTPException(409, "The dataset must be approved before testing client access.")
+    matches = store.find_onboarding_events(dataset_id, caller_oid, correlation_id)
+    if not matches:
+        return {"verified": False, "status": "not_found"}
+    if len(matches) != 1:
+        return {"verified": False, "status": "ambiguous"}
+    event = matches[0]
+    details = _json_load_dict(event.get("details_json"))
+    event_time = parse_utc(event["created_at"])
+    if event_time is None or event_time < cutoff or details.get("policy_updated_at") != policy["updated_at"]:
+        return {"verified": False, "status": "outdated"}
+    if expected == "allowed":
+        identity_matches = (
+            event["caller_type"] == "workload" and details.get("client_app_id") == app_id
+            if app_id else
+            event["caller_type"] == "human" and group_id in (details.get("matched_entra_groups") or [])
         )
-        return status.HTTP_200_OK, updated
-
-    result = _run_idempotent(
-        request,
-        response,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        operation=_op,
-    )
-    return _quota_response(result)
+        if event["outcome"] != "success":
+            result = "request_failed"
+        elif not identity_matches:
+            result = "identity_mismatch"
+        elif columns != details.get("columns"):
+            result = "projection_mismatch"
+        else:
+            result = "verified"
+    else:
+        dataset_denial = details.get("stage") in {"dataset_access", "unity_catalog_access"}
+        result = "verified" if event["outcome"] == "denied" and dataset_denial else "denial_not_confirmed"
+    return {
+        "verified": result == "verified", "status": result, "stage": details.get("stage"),
+        "http_status": details.get("status_code", 200), "checked_at": event["created_at"],
+        "policy_updated_at": policy["updated_at"],
+    }
 
 
 @router.get(
@@ -901,60 +344,3 @@ async def admin_cancel_export(
     if replayed:
         response.headers["X-Idempotency-Replayed"] = "true"
     return result
-
-
-@router.put(
-    "/api/v1/admin/grants",
-    summary="Upsert or revoke a Unity Catalog synthetic grant (for local governance testing)",
-)
-async def admin_upsert_grant(
-    body: GrantUpsertRequest,
-    request: Request,
-    response: Response,
-    caller: CallerIdentity = Depends(require_admin_roles(STEWARD_APPROVER_ROLES)),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> dict[str, Any]:
-    cid = _correlation_id(request, response)
-    _enforce_target_environment(request, required=True)
-    settings = request.app.state.settings
-    if settings.warehouse_backend != "synthetic" or settings.environment != "development":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Synthetic UC grant management is only permitted in development with synthetic backend",
-        )
-
-    store = request.app.state.store
-    governance = request.app.state.governance
-    action = f"PUT:/api/v1/admin/grants:{body.principal}:{body.dataset_id}"
-    payload = body.model_dump(mode="json")
-
-    async def _op() -> tuple[int, dict[str, Any]]:
-        grant = store.set_uc_grant(
-            principal=body.principal,
-            dataset_id=body.dataset_id,
-            privilege=body.privilege,
-            row_filter=body.row_filter,
-            masked_columns=body.masked_columns,
-            status=body.status,
-        )
-        governance.record_audit(
-            correlation_id=cid,
-            caller=caller,
-            action="admin.grant.upsert",
-            resource=f"{body.principal}:{body.dataset_id}",
-            table_full_name=body.dataset_id,
-            outcome="success",
-            details={"status": body.status},
-        )
-        return status.HTTP_200_OK, grant
-
-    _code, grant, replayed = await store.execute_idempotent_async(
-        _op,
-        actor_oid=caller.oid,
-        action=action,
-        idempotency_key=idempotency_key,
-        payload=payload,
-    )
-    if replayed:
-        response.headers["X-Idempotency-Replayed"] = "true"
-    return grant

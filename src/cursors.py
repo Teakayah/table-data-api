@@ -27,19 +27,68 @@ def compute_query_fingerprint(
     columns: list[str],
     filters: list[dict[str, Any]],
     page_size: int,
+    *,
+    order_by: list[dict[str, Any]] | None = None,
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint for a query shape."""
+    payload: dict[str, Any] = {
+        "table": table_full_name,
+        "columns": columns,
+        "filters": filters,
+        "page_size": page_size,
+    }
+    if order_by:
+        payload["order_by"] = order_by
     canonical = json.dumps(
-        {
-            "table": table_full_name,
-            "columns": columns,
-            "filters": filters,
-            "page_size": page_size,
-        },
+        payload,
         sort_keys=True,
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_canonical_cache_fingerprint(
+    table_full_name: str,
+    columns: list[str],
+    filters: list[dict[str, Any]],
+    page_size: int,
+    *,
+    order_by: list[dict[str, Any]] | None = None,
+    operation: str = "query",
+) -> str:
+    """Compute an order-insensitive canonical cache fingerprint for columns and filters."""
+    normalized_columns = sorted(dict.fromkeys(str(col) for col in columns))
+    normalized_filters = sorted(
+        (dict(flt) for flt in filters),
+        key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+    )
+    payload: dict[str, Any] = {
+        "operation": operation,
+        "table": table_full_name,
+        "columns": normalized_columns,
+        "filters": normalized_filters,
+        "page_size": page_size,
+    }
+    if order_by:
+        payload["order_by"] = order_by
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_cache_etag(
+    dataset_id: str,
+    epoch: int,
+    scope_key: str,
+    cache_fp: str,
+    offset: int = 0,
+) -> str:
+    """Build an opaque weak ETag bound to dataset epoch, hashed scope, and offset."""
+    scope_hash = hashlib.sha256(scope_key.encode("utf-8")).hexdigest()[:12]
+    return f'W/"{dataset_id}:e{epoch}:{scope_hash}:{cache_fp[:16]}:o{offset}"'
 
 
 @dataclass(frozen=True)
