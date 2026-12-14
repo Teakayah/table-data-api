@@ -138,12 +138,27 @@ class ExportWorker:
                 job["table_name"],
             )
 
-            filters = [FilterCondition.model_validate(f) for f in job.get("filters", [])]
+            if policy.get("query_mode") == "curated_presets_only":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Full-table exports are disabled for curated_presets_only datasets.",
+                )
+            forced_filters = [FilterCondition.model_validate(f) for f in (policy.get("forced_filters") or [])]
+            job_filters = [FilterCondition.model_validate(f) for f in job.get("filters", [])]
+            seen_filters = {json.dumps(f.model_dump(mode="json"), sort_keys=True) for f in job_filters}
+            filters = list(job_filters)
+            for ff in forced_filters:
+                sig = json.dumps(ff.model_dump(mode="json"), sort_keys=True)
+                if sig not in seen_filters:
+                    filters.append(ff)
+                    seen_filters.add(sig)
             max_rows = int(policy["max_export_rows"])
             max_bytes = int(policy["max_export_bytes"])
             chunk_size = min(int(policy["max_page_size"]), 500)
 
             all_rows: list[dict[str, Any]] = []
+            header_bytes = len(serialize_export_rows([], effective_cols, job["format"])) if job["format"] == "csv" else 0
+            cumulative_bytes = header_bytes
             offset = 0
             snapshot_id: str | None = None
 
@@ -168,6 +183,14 @@ class ExportWorker:
                     )
                     snapshot_id = result.snapshot_id
                     all_rows.extend(result.rows)
+                    if result.rows:
+                        chunk_bytes = len(serialize_export_rows(result.rows, effective_cols, job["format"])) - header_bytes
+                        cumulative_bytes += max(0, chunk_bytes)
+                        if cumulative_bytes > max_bytes:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=f"Export exceeds dataset max_export_bytes ({max_bytes})",
+                            )
 
                     if len(all_rows) > max_rows:
                         raise HTTPException(

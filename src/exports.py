@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, status
+from platform_core.admin import sanitize_csv_cell
 
 from src.auth import CallerIdentity, EntraOBOAdapter
 from src.config import Settings
@@ -76,6 +77,11 @@ class ExportService:
             )
 
             # Verify caller has active SELECT grant (and OBO credential exchange works)
+            if policy.get("query_mode") == "curated_presets_only":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Full-table exports are disabled for curated_presets_only datasets.",
+                )
             await self.obo_adapter.exchange_for_databricks(caller)
             await self.warehouse.check_select_grant(caller, catalog, schema, table)
 
@@ -88,6 +94,8 @@ class ExportService:
                     headers={"Retry-After": "10"},
                 )
 
+            forced_filters = [dict(f) for f in (policy.get("forced_filters") or [])]
+            stored_filters = [*[f.model_dump(mode="json") for f in filters], *forced_filters]
             job = self.store.create_export_job(
                 {
                     "caller_oid": caller.oid,
@@ -100,7 +108,7 @@ class ExportService:
                     "schema_name": schema,
                     "table_name": table,
                     "columns": effective_cols,
-                    "filters": [f.model_dump(mode="json") for f in filters],
+                    "filters": stored_filters,
                     "format": export_format,
                     "status": "queued",
                     "correlation_id": correlation_id,
@@ -311,7 +319,8 @@ def serialize_export_rows(rows: list[dict[str, Any]], columns: list[str], fmt: s
     writer = csv.DictWriter(buf, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow(row)
+        safe_row = {col: sanitize_csv_cell(row[col]) for col in columns if col in row}
+        writer.writerow(safe_row)
     return buf.getvalue().encode("utf-8")
 
 

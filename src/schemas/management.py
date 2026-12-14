@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from fastapi import HTTPException, status
 from platform_core.admin import AuditEvent, ServiceStatus
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from src.governance import validate_identifier
 
 
 class ServiceStatusResponse(ServiceStatus):
@@ -86,6 +88,18 @@ class DatasetPolicyCreateRequest(BaseModel):
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="catalog_name/catalog, schema_name/schema, and table_name/table are required",
             )
+        validate_identifier(cat, "catalog")
+        validate_identifier(sch, "schema")
+        validate_identifier(tbl, "table")
+        for col in self.allowed_columns:
+            validate_identifier(col, "column")
+        if self.primary_key_column:
+            validate_identifier(self.primary_key_column, "primary key")
+        for col in self.sortable_columns:
+            validate_identifier(col, "sortable column")
+        for flt in self.forced_filters:
+            if isinstance(flt, dict) and flt.get("column"):
+                validate_identifier(str(flt["column"]), "forced filter column")
         return {
             "catalog_name": cat,
             "schema_name": sch,
@@ -158,6 +172,19 @@ class DatasetPolicyUpdateRequest(BaseModel):
     require_dq_pass: bool | None = None
     deprecation_status: Literal["active", "deprecated"] | None = None
     sunset_at: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _validate_policy_identifiers(self) -> "DatasetPolicyUpdateRequest":
+        for col in self.allowed_columns or []:
+            validate_identifier(col, "column")
+        if self.primary_key_column:
+            validate_identifier(self.primary_key_column, "primary key")
+        for col in self.sortable_columns or []:
+            validate_identifier(col, "sortable column")
+        for flt in self.forced_filters or []:
+            if isinstance(flt, dict) and flt.get("column"):
+                validate_identifier(str(flt["column"]), "forced filter column")
+        return self
 
 
 class DatasetPolicyResponse(BaseModel):

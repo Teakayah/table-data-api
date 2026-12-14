@@ -186,7 +186,7 @@ def test_failed_or_superseded_warmup_keeps_active_epoch(redis_client):
             "max_page_size": 5, "cache_scope": "group_shared", "cache_ttl_seconds": 60,
             "warmup_enabled": True,
         }
-        args = {"dataset_id": dataset_id, "policy": policy, "warehouse": warehouse}
+        args = {"dataset_id": dataset_id, "policy": policy, "warehouse": warehouse, "uc_grants": []}
         running = asyncio.create_task(cache.warm_dataset(**args))
         await asyncio.wait_for(warehouse.started.wait(), timeout=2)
         bumped = cache.invalidate_dataset(dataset_id)

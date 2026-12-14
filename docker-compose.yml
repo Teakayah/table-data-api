@@ -1,9 +1,18 @@
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-dev-only-redis-password}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-dev-only-redis-password}
     volumes:
       - redis-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -21,7 +30,7 @@ services:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       WAREHOUSE_BACKEND: synthetic
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dev-only-redis-password}@redis:6379/0
       DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
       EXPORT_DIR: /app/data/exports
       EXPORT_ARTIFACT_TTL_SECONDS: "900"
@@ -29,6 +38,13 @@ services:
     volumes:
       - shared-data:/app/data
       - snapshot-data:/var/data/snapshots:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=128M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       redis:
         condition: service_healthy
@@ -45,7 +61,7 @@ services:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       WAREHOUSE_BACKEND: synthetic
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dev-only-redis-password}@redis:6379/0
       DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
       EXPORT_DIR: /app/data/exports
       EXPORT_ARTIFACT_TTL_SECONDS: "900"
@@ -53,6 +69,13 @@ services:
     volumes:
       - shared-data:/app/data
       - snapshot-data:/var/data/snapshots:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=128M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "python", "-c", "from platform_core.redis_client import get_redis_client; assert get_redis_client().ping()"]
     depends_on:
@@ -68,11 +91,18 @@ services:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       WAREHOUSE_BACKEND: synthetic
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dev-only-redis-password}@redis:6379/0
       DUCKDB_SNAPSHOT_PATH: /var/data/snapshots/table_data_api_snapshot.duckdb
       SEED_DEFAULT_POLICIES: "false"
     volumes:
       - snapshot-data:/var/data/snapshots
+    read_only: true
+    tmpfs:
+      - /tmp:size=128M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "python", "-c", "import os; from pathlib import Path; from platform_core.redis_client import get_redis_client; assert get_redis_client().ping() and Path(os.environ['DUCKDB_SNAPSHOT_PATH']).is_file()"]
       start_period: 15s

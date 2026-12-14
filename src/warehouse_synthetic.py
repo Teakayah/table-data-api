@@ -45,6 +45,7 @@ class SyntheticUnityCatalogExecutor:
         self.simulated_delay_seconds = simulated_delay_seconds
         self._conn = duckdb.connect(":memory:")
         self._init_synthetic_tables()
+        self._conn.execute("SET enable_external_access = false;")
 
     def _init_synthetic_tables(self) -> None:
         self._conn.execute("CREATE SCHEMA IF NOT EXISTS finance;")
@@ -184,6 +185,9 @@ class SyntheticUnityCatalogExecutor:
         schema: str,
         table: str,
     ) -> dict[str, Any]:
+        validate_identifier(catalog, "catalog")
+        validate_identifier(schema, "schema")
+        validate_identifier(table, "table")
         dataset_id = f"{catalog}.{schema}.{table}"
         principal = caller.uc_principal or caller.app_id or caller.email
         grant = self.store.get_uc_grant(principal, dataset_id)
@@ -218,6 +222,9 @@ class SyntheticUnityCatalogExecutor:
                 )
             await asyncio.sleep(self.simulated_delay_seconds)
 
+        validate_identifier(catalog, "catalog")
+        validate_identifier(schema, "schema")
+        validate_identifier(table, "table")
         dataset_id = f"{catalog}.{schema}.{table}"
         grant = await self.check_select_grant(caller, catalog, schema, table)
         row_filters = grant.get("row_filter", {})
@@ -327,6 +334,11 @@ class SyntheticUnityCatalogExecutor:
         timeout_seconds: int,
     ) -> AggregateExecutionResult:
         """Execute a bounded GROUP BY aggregate query respecting UC grants and masks."""
+        validate_identifier(catalog, "catalog")
+        validate_identifier(schema, "schema")
+        validate_identifier(table, "table")
+        for col in group_by:
+            validate_identifier(col, "group_by column")
         grant = await self.check_select_grant(caller, catalog, schema, table)
         row_filters = grant.get("row_filter", {})
         masked_set = set(grant.get("masked_columns", []))

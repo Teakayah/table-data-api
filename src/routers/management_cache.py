@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from platform_core.auth import AuthError
 from pydantic import BaseModel, Field
 
 from src.auth import OPERATOR_ROLES, READER_ADMIN_ROLES, STEWARD_APPROVER_ROLES, CallerIdentity, require_admin_roles
+from src.governance import validate_identifier
 from src.routers.management_common import _correlation_id, _enforce_target_environment, _run_idempotent
 
 router = APIRouter(tags=["Management & Onboarding"])
@@ -33,9 +36,11 @@ async def _resolve_dq_statuses(
     policies: list[dict[str, Any]],
     explicit: dict[str, str] | None,
     caller_token: str,
+    caller: CallerIdentity | None = None,
+    token_validator: Any = None,
 ) -> dict[str, str]:
     statuses = dict(explicit or {})
-    base_url = getattr(settings, "data_dictionary_url", "") or ""
+    base_url = (getattr(settings, "data_dictionary_url", "") or "").rstrip("/")
     if not base_url:
         return statuses
     targets = [
@@ -44,11 +49,27 @@ async def _resolve_dq_statuses(
     ]
     if not targets:
         return statuses
-    headers = {"Authorization": f"Bearer {caller_token}"} if caller_token else {}
+
+    is_mock = bool(getattr(settings, "is_mock_auth_active", False) and (caller is None or caller.is_mock))
+    outbound_token = ""
+    if is_mock:
+        outbound_token = caller_token
+    elif caller_token and getattr(settings, "data_dictionary_scope", "") and token_validator is not None:
+        try:
+            exchanged = await token_validator.exchange_obo_token(caller_token, [settings.data_dictionary_scope])
+            outbound_token = str(exchanged.get("access_token") or "")
+        except AuthError:
+            return statuses
+    else:
+        return statuses
+
+    headers = {"Authorization": f"Bearer {outbound_token}"} if outbound_token else {}
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
             for pol in targets:
-                cat, sch, tbl = pol["catalog_name"], pol["schema_name"], pol["table_name"]
+                cat = quote(validate_identifier(str(pol["catalog_name"]), "catalog"), safe="")
+                sch = quote(validate_identifier(str(pol["schema_name"]), "schema"), safe="")
+                tbl = quote(validate_identifier(str(pol["table_name"]), "table"), safe="")
                 resp = await client.get(f"{base_url}/api/v1/tables/{cat}/{sch}/{tbl}", headers=headers)
                 if resp.status_code == 200:
                     dq = resp.json().get("dq_status")
@@ -82,11 +103,14 @@ async def admin_refresh_cache(
 
     async def _op() -> tuple[int, dict[str, Any]]:
         policies = store.list_dataset_policies(approval_status="approved")
+        validator = getattr(getattr(request.app.state, "authenticator", None), "token_validator", None)
         dq_statuses = await _resolve_dq_statuses(
             settings=settings,
             policies=policies,
             explicit=req.dq_status_by_dataset,
             caller_token=caller.raw_token,
+            caller=caller,
+            token_validator=validator,
         )
         if req.async_mode and qcache.results_enabled:
             job_id = qcache.enqueue_warmup(
@@ -177,11 +201,14 @@ async def admin_warm_dataset(
         if not policy:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
         quotas = store.get_quotas("default")
+        validator = getattr(getattr(request.app.state, "authenticator", None), "token_validator", None)
         dq_statuses = await _resolve_dq_statuses(
             settings=settings,
             policies=[policy],
             explicit={dataset_id: req.dq_status} if req.dq_status else None,
             caller_token=caller.raw_token,
+            caller=caller,
+            token_validator=validator,
         )
         res = await qcache.warm_dataset(
             dataset_id=dataset_id,

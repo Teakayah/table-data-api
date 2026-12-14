@@ -458,12 +458,13 @@ async def aggregate_table(
         catalog=catalog, schema=schema, table=table, policy=policy,
     )
     metric_tokens = sorted(f"{m.op}:{m.column or '*'}:{m.alias}" for m in body.metrics)
-    agg_cols = [*sorted(dict.fromkeys(body.group_by)), *metric_tokens]
+    agg_cols = [*list(dict.fromkeys(body.group_by)), *metric_tokens]
     cache_fp = compute_canonical_cache_fingerprint(
         table_full_name=effective_policy["dataset_id"],
         columns=agg_cols,
         filters=[f.model_dump(mode="json") for f in all_filters],
         page_size=body.limit,
+        order_by=[{"column": col, "direction": "asc"} for col in dict.fromkeys(body.group_by)],
         operation="agg",
     )
     lookup = (
@@ -473,6 +474,11 @@ async def aggregate_table(
     )
     freshness = resolve_data_freshness(request, effective_policy)
     if lookup is not None and lookup.status in {"HIT", "STALE"} and lookup.result is not None:
+        if lookup.result.byte_count > int(quotas["max_bytes_per_query"]):
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Aggregate response exceeds per-query byte cap",
+            )
         latency_ms = int((time.monotonic() - start_ts) * 1000)
         outcome = "stale" if lookup.status == "STALE" else ("hit_warmed" if lookup.warmed else "hit_ondemand")
         record_cache_event(store.redis, dataset_id=effective_policy["dataset_id"], outcome=outcome, elapsed_ms=latency_ms)
@@ -607,13 +613,31 @@ async def request_table_publication(
         validate_identifier(col, "requested column")
     dataset_id = f"{body.catalog}.{body.schema_name}.{body.table}"
 
-    if store.get_dataset_policy(dataset_id) is not None:
+    existing = store.get_dataset_policy(dataset_id)
+    if existing is not None:
+        if not governance.is_caller_authorized_for_entra_groups(caller, existing):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Caller Entra ID groups are not authorized for dataset '{dataset_id}'.",
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Dataset '{dataset_id}' already has an active or pending API policy.",
         )
 
+    pending_by_caller = [
+        p for p in store.list_dataset_policies(approval_status="pending")
+        if p.get("updated_by") == caller.email
+    ]
+    if len(pending_by_caller) >= 10:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Pending publication request limit reached; await steward review.",
+        )
+
     schema_cols = warehouse.describe_table_schema(body.catalog, body.schema_name, body.table) or []
+    if schema_cols:
+        await warehouse.check_select_grant(caller, body.catalog, body.schema_name, body.table)
     schema_names = [str(c.get("column_name")) for c in schema_cols if c.get("column_name")]
     if body.requested_columns:
         allowed_cols = [c for c in body.requested_columns if (not schema_names or c in schema_names)] or schema_names or list(body.requested_columns)

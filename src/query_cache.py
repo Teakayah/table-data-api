@@ -553,9 +553,9 @@ class QueryCacheService:
                 "pages_warmed": 0,
                 "active_epoch": epoch,
             }
-        has_grant_rls = any(
+        has_grant_rls = (uc_grants is None) or any(
             g.get("status") == "active" and (bool(g.get("row_filter")) or bool(g.get("masked_columns")))
-            for g in (uc_grants or [])
+            for g in uc_grants
         )
         if policy.get("cache_scope") != "group_shared" or has_grant_rls:
             epoch = self.invalidate_dataset(dataset_id)

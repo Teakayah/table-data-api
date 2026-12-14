@@ -322,6 +322,11 @@ async def admin_preflight_dataset(
     if not policy:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
 
+    validate_identifier(policy["catalog_name"], "catalog")
+    validate_identifier(policy["schema_name"], "schema")
+    validate_identifier(policy["table_name"], "table")
+    governance.enforce_rate_limit(caller, scope="query")
+
     grants = store.list_uc_grants_for_dataset(dataset_id)
     table_check = _check_table_and_columns(policy, warehouse, req.catalog_columns)
     checks = [
@@ -554,6 +559,11 @@ async def admin_try_query_dataset(
     policy = store.get_dataset_policy(dataset_id)
     if not policy:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset policy not found")
+
+    validate_identifier(policy["catalog_name"], "catalog")
+    validate_identifier(policy["schema_name"], "schema")
+    validate_identifier(policy["table_name"], "table")
+    governance.enforce_rate_limit(caller, scope="query")
 
     allowed_cols = list(policy.get("allowed_columns") or [])
     _validate_admin_try_columns(req.columns, [f.column for f in req.filters], allowed_cols)

@@ -106,6 +106,11 @@ class GovernanceService:
         allowed_set = set(allowed_cols)
 
         if requested_columns:
+            if len(requested_columns) > 250:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="At most 250 columns may be requested per query.",
+                )
             effective_columns: list[str] = []
             for col in requested_columns:
                 validate_identifier(col, "column")
