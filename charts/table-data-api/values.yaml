@@ -84,9 +84,11 @@ platform-app:
   networkPolicy:
     enabled: true
     allowDns: true
-    egressPorts:
-      - 443
-      - 6379
+    controllerPodLabels: {app.kubernetes.io/component: controller}
+    redisPodLabels: {app.kubernetes.io/name: redis}
+    redisCidrs: []
+    httpsCidrs: []
+    componentPeers: {}
 
   redis:
     urlSecret:

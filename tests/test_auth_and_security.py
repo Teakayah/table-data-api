@@ -511,3 +511,13 @@ def test_entra_id_group_enforcement_for_discovery_and_query(client: TestClient) 
     r_denied_list = client.get("/api/v1/tables", headers={"Authorization": "Bearer mock-human-denied"})
     assert r_denied_list.status_code == 200
     assert {d["dataset_id"] for d in r_denied_list.json()} == {"prod_catalog.research.public_metrics"}
+
+
+@pytest.mark.parametrize("persona", ["finance", "research"])
+def test_shared_demo_personas_match_table_permissions(client, persona):
+    def tables(token):
+        response = client.get("/api/v1/tables", headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 200
+        return response.json()
+
+    assert tables(f"mock-{persona}") == tables(f"mock-human-{persona}")

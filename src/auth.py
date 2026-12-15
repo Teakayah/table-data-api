@@ -314,7 +314,9 @@ class Authenticator:
     def _authenticate_mock(self, token: str) -> CallerIdentity | None:
         if not self.settings.is_mock_auth_active:
             return None
-        spec = _MOCK_CALLERS.get(token)
+        # The Portal and Dictionary use shorter persona names in the shared demo.
+        aliases = {"mock-finance": "mock-human-finance", "mock-research": "mock-human-research"}
+        spec = _MOCK_CALLERS.get(aliases.get(token, token))
         if not spec:
             return None
         return CallerIdentity(

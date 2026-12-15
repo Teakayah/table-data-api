@@ -1,5 +1,5 @@
 {{- $app := index .Subcharts "platform-app" -}}
-{{- $api := merge (dict "component" "api" "livenessPath" "/health/live" "readinessPath" "/health/ready") $app -}}
+{{- $api := merge (dict "component" "api" "command" (list "uvicorn" "src.main:app" "--host" "0.0.0.0" "--port" (printf "%v" $app.Values.service.targetPort)) "livenessPath" "/health/live" "readinessPath" "/health/ready") $app -}}
 {{- $workerSecretMap := deepCopy (default (dict) $app.Values.secrets) -}}
 {{- $_ := unset $workerSecretMap "CLIENT_SECRET" -}}
 {{- $_ := unset $workerSecretMap "CURSOR_SIGNING_SECRET" -}}
