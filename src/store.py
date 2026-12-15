@@ -329,12 +329,11 @@ class StateStore(GovernanceStoreMixin, ExportStoreMixin, AuditAndIdempotencyMixi
     def get_metrics_snapshot(self) -> dict[str, Any]:
         datasets = self.list_dataset_policies(approval_status="approved")
         workloads = [w for w in self.list_workloads() if w["status"] == "active"]
-        audit_rows = self._read_durable_table("audit_events", "event_id")
         return {
             "approved_datasets": len(datasets),
             "active_workloads": len(workloads),
             **self.get_export_metrics(now=self._utc_now()),
             "active_executions": self.count_active_executions(),
-            "audit_events_total": len(audit_rows),
+            "audit_events_total": self.count_audit_events(),
             "cache_epoch": self.outbox.get_cache_epoch(),
         }

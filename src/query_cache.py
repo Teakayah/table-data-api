@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -80,7 +81,12 @@ class QueryCacheService:
         fingerprint: str,
         offset: int,
     ) -> str:
-        return f"{_PREFIX}:entry:v2:{dataset_id}:e{epoch}:{scope_key}:{fingerprint}:o{offset}"
+        return f"{_PREFIX}:entry:v3:{dataset_id}:e{epoch}:{scope_key}:{fingerprint}:o{offset}"
+
+    @staticmethod
+    def _scope_key(caller: CallerIdentity, scope: str) -> str:
+        identity = [caller.tenant_id] if scope == "group_shared" else [caller.tenant_id, caller.oid]
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
     def get_active_epoch(self, dataset_id: str) -> int:
         raw = self.redis.get(self._epoch_key(dataset_id))
@@ -179,7 +185,7 @@ class QueryCacheService:
         dataset_id = policy["dataset_id"]
         resolved_epoch = self.get_active_epoch(dataset_id) if epoch is None else epoch
         scope_val = effective_scope or policy.get("cache_scope") or "caller_private"
-        scope_key = f"shared:{dataset_id}" if scope_val == "group_shared" else f"caller:{caller.oid}"
+        scope_key = self._scope_key(caller, scope_val)
         return build_cache_etag(dataset_id, resolved_epoch, scope_key, fingerprint, offset)
 
     def record_hot_query(
@@ -195,8 +201,10 @@ class QueryCacheService:
         shape_id = self._shape_signature(columns, shape_filters, page_size)
         hot_key = self._hot_key(dataset_id)
         try:
-            self.redis.delete(f"{_PREFIX}:hot:{dataset_id}")
-            existing_raw = self.redis.hget(hot_key, shape_id)
+            with self.redis.pipeline(transaction=False) as pipe:
+                pipe.delete(f"{_PREFIX}:hot:{dataset_id}")
+                pipe.hget(hot_key, shape_id)
+                _, existing_raw = pipe.execute()
             count = (json.loads(existing_raw).get("count", 0) + 1) if existing_raw else 1
             entry = {
                 "shape_id": shape_id,
@@ -206,10 +214,11 @@ class QueryCacheService:
                 "count": count,
                 "last_seen": datetime.now(timezone.utc).isoformat(),
             }
-            self.redis.hset(hot_key, shape_id, json.dumps(entry, separators=(",", ":")))
-            self.redis.expire(hot_key, _WARMUP_STATUS_TTL_SECONDS)
-
-            all_shapes = self.redis.hgetall(hot_key)
+            with self.redis.pipeline(transaction=False) as pipe:
+                pipe.hset(hot_key, shape_id, json.dumps(entry, separators=(",", ":")))
+                pipe.expire(hot_key, _WARMUP_STATUS_TTL_SECONDS)
+                pipe.hgetall(hot_key)
+                _, _, all_shapes = pipe.execute()
             if len(all_shapes) > _MAX_HOT_SHAPES:
                 parsed = []
                 for k, v in all_shapes.items():
@@ -256,19 +265,19 @@ class QueryCacheService:
 
         try:
             epoch = self.get_active_epoch(dataset_id)
-            candidate_scopes = [f"caller:{caller.oid}"]
+            private_scope = self._scope_key(caller, "caller_private")
+            private_key = self._entry_key(dataset_id, epoch, private_scope, fingerprint, offset)
+            used_scope = private_scope
             if policy.get("cache_scope") == "group_shared":
-                candidate_scopes.append(f"shared:{dataset_id}")
-
-            raw_entry: str | None = None
-            used_scope = ""
-            for scope_key in candidate_scopes:
-                raw_entry = self.redis.get(
-                    self._entry_key(dataset_id, epoch, scope_key, fingerprint, offset)
-                )
-                if raw_entry is not None:
-                    used_scope = scope_key
-                    break
+                shared_scope = self._scope_key(caller, "group_shared")
+                with self.redis.pipeline(transaction=False) as pipe:
+                    pipe.get(private_key)
+                    pipe.get(self._entry_key(dataset_id, epoch, shared_scope, fingerprint, offset))
+                    raw_entry, shared_entry = pipe.execute()
+                if raw_entry is None:
+                    raw_entry, used_scope = shared_entry, shared_scope
+            else:
+                raw_entry = self.redis.get(private_key)
         except RedisError as exc:
             logger.warning("Query cache lookup failed for %s (%s)", dataset_id, type(exc).__name__)
             return CacheLookupResult(status="BYPASS", ttl_seconds=ttl, backend_error=True)
@@ -386,11 +395,10 @@ class QueryCacheService:
         dataset_id = policy["dataset_id"]
         has_rls_or_mask = bool(result.applied_row_filters) or bool(result.masked_columns)
         if policy.get("cache_scope") == "group_shared" and not has_rls_or_mask:
-            scope_key = f"shared:{dataset_id}"
             effective_scope = "group_shared"
         else:
-            scope_key = f"caller:{caller.oid}"
             effective_scope = "caller_private"
+        scope_key = self._scope_key(caller, effective_scope)
 
         target_epoch = self.get_active_epoch(dataset_id) if epoch is None else epoch
         redis_ttl = max(1, ttl + swr)
@@ -497,7 +505,8 @@ class QueryCacheService:
                 entry_bytes = max(int(res.byte_count or 0), len(serialized.encode("utf-8")))
                 if entry_bytes > int(policy.get("cache_max_entry_bytes") or 1048576):
                     return pages_warmed, 0, skipped_rls, warmed_bytes, f"{spec['name']}:page_too_large"
-                key = self._entry_key(dataset_id, next_epoch, f"shared:{dataset_id}", fp, offset)
+                scope_key = self._scope_key(caller, "group_shared")
+                key = self._entry_key(dataset_id, next_epoch, scope_key, fp, offset)
                 self.redis.set(key, serialized, ex=max(1, ttl + swr))
                 pages_warmed += 1
                 warmed_bytes += entry_bytes

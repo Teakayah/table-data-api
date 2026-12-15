@@ -66,6 +66,13 @@ class GovernanceService:
         for_export: bool = False,
     ) -> tuple[dict[str, Any], list[str]]:
         """Validate identifiers, dataset approval policy, workload allowlist, and column projection."""
+        policy = self.resolve_dataset_policy(caller, catalog, schema, table, for_export=for_export)
+        return policy, self.validate_dataset_columns(policy, requested_columns, filter_columns)
+
+    def resolve_dataset_policy(
+        self, caller: CallerIdentity, catalog: str, schema: str, table: str, *, for_export: bool = False,
+    ) -> dict[str, Any]:
+        """Load one authorized dataset policy for the request."""
         validate_identifier(catalog, "catalog")
         validate_identifier(schema, "schema")
         validate_identifier(table, "table")
@@ -101,7 +108,14 @@ class GovernanceService:
                 detail=f"Caller Entra ID groups are not authorized for dataset '{dataset_id}'",
                 policy_updated_at=policy["updated_at"],
             )
+        return policy
 
+    @staticmethod
+    def validate_dataset_columns(
+        policy: dict[str, Any], requested_columns: list[str] | None, filter_columns: list[str] | None,
+    ) -> list[str]:
+        """Validate a requested or curated projection against the authorized policy."""
+        dataset_id = policy["dataset_id"]
         allowed_cols = list(policy["allowed_columns"])
         allowed_set = set(allowed_cols)
 
@@ -132,10 +146,14 @@ class GovernanceService:
                     detail=f"Filter column '{fcol}' is not allowed on '{dataset_id}'",
                 )
 
-        return policy, effective_columns
+        return effective_columns
 
-    def compute_effective_page_size(self, requested_page_size: int | None, policy: dict[str, Any], caller: CallerIdentity) -> int:
-        quotas = self.store.get_quotas(caller.oid)
+    def compute_effective_page_size(
+        self, requested_page_size: int | None, policy: dict[str, Any], caller: CallerIdentity,
+        *, quotas: dict[str, Any] | None = None,
+    ) -> int:
+        if quotas is None:
+            quotas = self.store.get_quotas(caller.oid)
         cap = min(int(policy["max_page_size"]), int(quotas["max_rows_per_query"]))
         if requested_page_size is None:
             return min(100, cap)

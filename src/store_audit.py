@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, TypeVar
 
 from platform_core.admin import AuditEvent, sanitize_audit_details
+from platform_core.outbox import run_with_snapshot_reload
 
 from src.store_constants import _json_load_dict
+
+_AuditOverlay = dict[str, dict[str, Any] | None]
+_AuditResult = TypeVar("_AuditResult")
+
+
+def _audit_key_expression(columns: frozenset[str]) -> str:
+    # Match WriteBehindStore.merge_overlay for null or absent primary keys.
+    return "COALESCE(CAST(event_id AS VARCHAR), 'None')" if "event_id" in columns else "''"
 
 
 def _matches_audit_filter(
@@ -58,12 +67,67 @@ def _serialize_audit_row(row: dict[str, Any]) -> dict[str, Any]:
 class AuditAndIdempotencyMixin:
     """Mixin managing idempotency reservations and immutable audit logs."""
 
+    def _read_audit_snapshot(
+        self, query: Callable[[frozenset[str], _AuditOverlay], _AuditResult],
+    ) -> _AuditResult:
+        def read() -> _AuditResult:
+            for _ in range(2):
+                version = self.db_manager.snapshot_version
+                overlay = self.outbox.read_overlay("audit_events", snapshot_generation=version[0])
+                with self.db_manager.snapshot_read() as active_version:
+                    if active_version == version:
+                        return query(self.db_manager.table_columns("audit_events"), overlay)
+            return self._raise_snapshot_refreshing()
+
+        return run_with_snapshot_reload(
+            read, self._reload_snapshot_if_present, on_exhausted=self._raise_snapshot_refreshing,
+        )
+
     def find_onboarding_events(self, dataset_id: str, caller_oid: str, correlation_id: str) -> list[dict[str, Any]]:
-        return [
-            row for row in self._read_durable_table("audit_events", "event_id")
-            if row.get("action") == "table.query" and row.get("table_full_name") == dataset_id
-            and row.get("actor_oid") == caller_oid and row.get("correlation_id") == correlation_id
-        ]
+        criteria = {
+            "action": "table.query", "table_full_name": dataset_id,
+            "actor_oid": caller_oid, "correlation_id": correlation_id,
+        }
+
+        def read(columns: frozenset[str], overlay: _AuditOverlay) -> list[dict[str, Any]]:
+            where = []
+            params = []
+            if criteria.keys() <= columns:
+                where.append("(action = ? AND table_full_name = ? AND actor_oid = ? AND correlation_id = ?)")
+                params.extend(criteria.values())
+            if columns and overlay:
+                # Include overridden rows even when their old values fail the predicate.
+                # Matching replacements inherit their snapshot rows' multiplicity.
+                where.append(f"{_audit_key_expression(columns)} IN (SELECT unnest(?::VARCHAR[]))")
+                params.append(list(overlay))
+            base_rows = self.db_manager.query_dicts(
+                f"SELECT * FROM audit_events WHERE {' OR '.join(where)} ORDER BY rowid", params,  # nosec B608
+            ) if where else []
+            rows = self.outbox.merge_overlay(base_rows, "event_id", overlay)
+            return [row for row in rows if all(row.get(key) == value for key, value in criteria.items())]
+
+        return self._read_audit_snapshot(read)
+
+    def count_audit_events(self) -> int:
+        def read(columns: frozenset[str], overlay: _AuditOverlay) -> int:
+            live_ids = [key for key, row in overlay.items() if row is not None]
+            if not columns:
+                return len(live_ids)
+            if not overlay:
+                return int(self.db_manager.query("SELECT COUNT(*) FROM audit_events")[0][0])
+
+            deleted_ids = [key for key, row in overlay.items() if row is None]
+            pk = _audit_key_expression(columns)
+            total, deleted, existing = self.db_manager.query(
+                f"SELECT COUNT(*), "  # nosec B608
+                f"COUNT(*) FILTER (WHERE {pk} IN (SELECT unnest(?::VARCHAR[]))), "
+                f"COUNT(DISTINCT {pk}) FILTER (WHERE {pk} IN (SELECT unnest(?::VARCHAR[]))) "
+                "FROM audit_events",
+                [deleted_ids, live_ids],
+            )[0]
+            return total - deleted + len(live_ids) - existing
+
+        return self._read_audit_snapshot(read)
 
     # ------------------------------------------------------------------
     # Idempotency (delegated to platform_core.admin.IdempotencyGuard)

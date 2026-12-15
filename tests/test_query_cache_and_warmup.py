@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from platform_core.redis_client import InMemoryRedisClient
 
@@ -74,6 +75,74 @@ class _CountingWarehouse:
             applied_row_filters=rf,
             byte_count=sum(len(str(r)) for r in rows),
         )
+
+
+@pytest.mark.parametrize("scope", ["caller_private", "group_shared"])
+def test_same_oid_and_dataset_are_cache_isolated_across_tenants(dev_settings, redis_client, scope, monkeypatch):
+    class TenantWarehouse(_CountingWarehouse):
+        values = {dev_settings.tenant_id: dev_settings.tenant_id}
+
+        async def execute_query(self, **kwargs):
+            result = await super().execute_query(**kwargs)
+            tenant = kwargs["caller"].tenant_id
+            return replace(result, rows=[{"amount": self.values.get(tenant, tenant)}])
+
+    warehouse = TenantWarehouse()
+    other_settings = replace(dev_settings, tenant_id="33333333-3333-3333-3333-333333333333")
+    app = create_app(settings=dev_settings, redis_client=redis_client, warehouse=warehouse)
+    other_app = create_app(settings=other_settings, redis_client=redis_client, warehouse=warehouse)
+    dataset = "prod_catalog.finance.tenant_isolation"
+    policy = app.state.store.get_dataset_policy("prod_catalog.finance.gl_transactions")
+    app.state.store.upsert_dataset_policy({
+        **policy, "dataset_id": dataset, "table_name": "tenant_isolation", "cache_scope": scope,
+        "cache_ttl_seconds": 60, "stale_while_revalidate_seconds": 120,
+        "warmup_enabled": True, "warmup_queries": [{"columns": ["amount"], "page_size": 1, "max_pages": 1}],
+    })
+    path = "/api/v1/tables/prod_catalog/finance/tenant_isolation/query"
+    headers = {"Authorization": "Bearer mock-human-finance"}
+    body = {"columns": ["amount"], "page_size": 1}
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr("src.query_cache.time.time", lambda: clock[0])
+
+    with TestClient(app) as first, TestClient(other_app) as second:
+        if scope == "group_shared":
+            response = first.post(
+                f"/api/v1/admin/datasets/{dataset}/cache/warm",
+                headers={"Authorization": "Bearer mock-api-steward", "X-Target-Environment": "development"},
+            )
+            assert response.status_code == 200
+            assert response.json()["status"] == "completed"
+
+        left = first.post(path, headers=headers, json=body)
+        assert left.headers["X-Cache"] == ("HIT" if scope == "group_shared" else "MISS")
+        clock[0] += 30
+        right = second.post(path, headers={**headers, "If-None-Match": left.headers["ETag"]}, json=body)
+        assert left.status_code == right.status_code == 200
+        assert left.json()["rows"] == [{"amount": dev_settings.tenant_id}]
+        assert right.json()["rows"] == [{"amount": other_settings.tenant_id}]
+        assert left.headers["ETag"] != right.headers["ETag"]
+        assert right.headers["X-Cache"] == "MISS"
+        calls = len(warehouse.calls)
+        assert first.post(path, headers=headers, json=body).headers["X-Cache"] == "HIT"
+        assert second.post(path, headers=headers, json=body).headers["X-Cache"] == "HIT"
+        assert len(warehouse.calls) == calls
+
+        warehouse.values[dev_settings.tenant_id] = "refreshed-first-tenant"
+        clock[0] += 45
+        stale = first.post(path, headers=headers, json=body)
+        assert stale.headers["X-Cache"] == "STALE"
+        assert stale.json()["rows"] == left.json()["rows"]
+
+        async def wait_for_refresh():
+            await asyncio.gather(*app.state._swr_tasks)
+
+        first.portal.call(wait_for_refresh)
+        assert first.post(path, headers=headers, json=body).json()["rows"] == [{"amount": "refreshed-first-tenant"}]
+        assert second.post(path, headers=headers, json=body).json()["rows"] == right.json()["rows"]
+
+        assert app.state.query_cache.invalidate_dataset(dataset) > 0
+        assert first.post(path, headers=headers, json=body).headers["X-Cache"] == "MISS"
+        assert second.post(path, headers=headers, json=body).headers["X-Cache"] == "MISS"
 
 
 def test_concurrent_cache_misses_stay_bound_to_each_caller(dev_settings, redis_client):

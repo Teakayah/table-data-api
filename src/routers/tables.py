@@ -511,17 +511,12 @@ async def query_table(
             requested_page_size=body.page_size,
             preset_name=body.preset_name,
         )
-        policy, effective_cols = governance.resolve_and_authorize_dataset(
-            caller,
-            catalog,
-            schema,
-            table,
-            requested_columns=resolved_cols,
-            filter_columns=[f.column for f in effective_filters],
-            for_export=False,
+        effective_cols = governance.validate_dataset_columns(
+            policy, resolved_cols, [f.column for f in effective_filters],
         )
         tables_conditional.apply_lifecycle_headers(response, policy)
-        effective_page_size = governance.compute_effective_page_size(curated_ps, policy, caller)
+        quotas = store.get_quotas(caller.oid)
+        effective_page_size = governance.compute_effective_page_size(curated_ps, policy, caller, quotas=quotas)
         serialized_filters = [f.model_dump(mode="json") for f in effective_filters]
         serialized_order = [s.model_dump(mode="json") for s in effective_order_by]
         cursor_fp = compute_query_fingerprint(
@@ -553,7 +548,6 @@ async def query_table(
             offset = cursor_payload.offset
             snapshot_id = cursor_payload.snapshot_id
 
-        quotas = store.get_quotas(caller.oid)
         governance.enforce_rate_limit(caller, scope="query")
         if qcache is not None and qcache.results_enabled and policy.get("cache_enabled") and policy.get("cache_ttl_seconds"):
             stage = "unity_catalog"
@@ -575,9 +569,9 @@ async def query_table(
             if qcache is not None
             else None
         )
-        freshness = tables_conditional.resolve_data_freshness(request, policy)
         flight_key = f"{table_full_name}:e{lookup.epoch if lookup else 0}:{caller.tenant_id}:{caller.oid}:{cache_fp}:o{offset}:{snapshot_id or ''}"
         if lookup is not None and lookup.status in {"HIT", "STALE"} and lookup.result is not None:
+            freshness = tables_conditional.resolve_data_freshness(request, policy)
             return _serve_query_cache_hit(
                 request=request,
                 response=response,
