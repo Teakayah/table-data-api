@@ -24,7 +24,7 @@ from src.routers.tables_conditional import (
 )
 from src.routers.tables_curation import resolve_curated_query_params
 from src.store import utc_iso
-from src.warehouse import FilterCondition, QueryExecutionResult, SortSpec
+from src.warehouse import FilterCondition, SortSpec
 
 router = APIRouter(tags=["Management & Onboarding"])
 _PREFLIGHT_ROLES = OPERATOR_ROLES | STEWARD_APPROVER_ROLES

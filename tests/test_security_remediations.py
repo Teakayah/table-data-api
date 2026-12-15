@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from xml.etree import ElementTree as ET
 
-import duckdb
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +14,6 @@ from src.exports import serialize_export_rows
 from src.main import create_app
 from src.query_cache import QueryCacheService
 from src.routers import management_cache as mc_mod
-from src.warehouse import FilterCondition
 from src.warehouse_synthetic import SyntheticUnityCatalogExecutor
 
 _FINANCE = {"Authorization": "Bearer mock-human-finance"}

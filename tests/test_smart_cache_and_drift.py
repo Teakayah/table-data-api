@@ -246,7 +246,7 @@ def test_drift_sync_warmup_overdue_and_savings_monitoring(
     dev_settings: Settings, redis_client: InMemoryRedisClient
 ) -> None:
     app = create_app(settings=dev_settings, redis_client=redis_client)
-    with TestClient(app) as client:
+    with TestClient(app):
         store = app.state.store
         qcache = app.state.query_cache
         warehouse = app.state.warehouse
