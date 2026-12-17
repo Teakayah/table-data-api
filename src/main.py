@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -106,6 +107,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        _app.openapi()
+        try:
+            if not await asyncio.to_thread(state_store.ping):
+                logging.getLogger(__name__).warning("Table API storage is not yet ready.")
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Table API storage warmup failed (%s).", type(exc).__name__)
         task = asyncio.create_task(monitor_alerts(state_store, exports_enabled=cfg.warehouse_backend == "synthetic"))
         try:
             yield
